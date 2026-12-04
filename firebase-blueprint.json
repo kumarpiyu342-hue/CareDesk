@@ -1,0 +1,385 @@
+{
+  "entities": {
+    "Clinic": {
+      "title": "Clinic",
+      "description": "Medical clinic workspace profile, doctor credentials, and staff access control.",
+      "type": "object",
+      "properties": {
+        "clinicName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 120,
+          "description": "Official clinic name displayed on queue and A4 prescriptions."
+        },
+        "doctorName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 100,
+          "description": "Primary consulting physician full name."
+        },
+        "doctorQualifications": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 150,
+          "description": "Medical degrees and specialization."
+        },
+        "registrationNumber": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60,
+          "description": "Medical council registration identifier."
+        },
+        "clinicAddress": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 250,
+          "description": "Physical clinic address for prescription header."
+        },
+        "clinicPhone": {
+          "type": "string",
+          "minLength": 5,
+          "maxLength": 30,
+          "description": "Clinic helpline phone number."
+        },
+        "clinicTimings": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 120,
+          "description": "Clinic operating hours."
+        },
+        "doctorPin": {
+          "type": "string",
+          "maxLength": 6,
+          "pattern": "^(|[0-9]{4,6})$",
+          "description": "Optional 4-6 digit PIN to lock Doctor Consultation Pad switching."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the clinic administrator."
+        },
+        "staffUids": {
+          "type": "array",
+          "description": "Bounded list of up to 10 authorized clinic staff UIDs."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "clinicName",
+        "doctorName",
+        "doctorQualifications",
+        "registrationNumber",
+        "clinicAddress",
+        "clinicPhone",
+        "clinicTimings",
+        "doctorPin",
+        "ownerUid",
+        "staffUids",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "VisitCounter": {
+      "title": "VisitCounter",
+      "description": "Daily atomic token sequence counter per clinic.",
+      "type": "object",
+      "properties": {
+        "dateKey": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "ISO calendar date key (YYYY-MM-DD)."
+        },
+        "lastToken": {
+          "type": "integer",
+          "description": "Most recently issued daily token integer."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Clinic owner UID for secure list queries."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "dateKey",
+        "lastToken",
+        "ownerUid",
+        "updatedAt"
+      ]
+    },
+    "PatientVisit": {
+      "title": "PatientVisit",
+      "description": "Patient registration, vitals, billing, live queue status, and clinical prescription record.",
+      "type": "object",
+      "properties": {
+        "visitId": {
+          "type": "string",
+          "minLength": 8,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9\\-]+$",
+          "description": "Human-readable visit identifier (e.g., CLQ-20261203-001)."
+        },
+        "visitDate": {
+          "type": "string",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+          "description": "ISO date of the consultation."
+        },
+        "tokenNumber": {
+          "type": "integer",
+          "description": "Numeric daily incremental queue token."
+        },
+        "tokenFormatted": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 6,
+          "pattern": "^#[0-9]{3,4}$",
+          "description": "Formatted queue token (#001)."
+        },
+        "patientName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 100,
+          "description": "Patient full name."
+        },
+        "age": {
+          "type": "integer",
+          "description": "Patient age in years."
+        },
+        "gender": {
+          "type": "string",
+          "enum": ["Male", "Female", "Other"],
+          "description": "Patient gender."
+        },
+        "countryCode": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 6,
+          "pattern": "^\\+[0-9]{1,4}$",
+          "description": "International dialing prefix (+91, +1, etc.)."
+        },
+        "whatsappNumber": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 15,
+          "pattern": "^[0-9]{6,15}$",
+          "description": "WhatsApp mobile digits without country code."
+        },
+        "symptoms": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "description": "Primary symptoms / chief complaint recorded at reception."
+        },
+        "vitals": {
+          "type": "object",
+          "description": "Recorded vital signs (BP, temperature, weight, SpO2)."
+        },
+        "consultationFee": {
+          "type": "number",
+          "description": "Consultation fee amount charged."
+        },
+        "paymentMode": {
+          "type": "string",
+          "enum": ["Cash", "UPI", "Card", "Free"],
+          "description": "Billing payment mode."
+        },
+        "paymentStatus": {
+          "type": "string",
+          "enum": ["Paid", "Pending"],
+          "description": "Billing settlement status."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["waiting", "completed"],
+          "description": "Current workflow state."
+        },
+        "diagnosis": {
+          "type": "string",
+          "maxLength": 300,
+          "description": "Clinical diagnosis entered by doctor."
+        },
+        "medicines": {
+          "type": "array",
+          "description": "Prescribed medicines list (max 25 entries)."
+        },
+        "doctorNotes": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Doctor advice and follow-up instructions."
+        },
+        "followUpDate": {
+          "type": "string",
+          "maxLength": 10,
+          "pattern": "^(|[0-9]{4}-[0-9]{2}-[0-9]{2})$",
+          "description": "Optional scheduled follow-up date (YYYY-MM-DD)."
+        },
+        "clinicId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent clinic ID."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Clinic owner UID."
+        },
+        "createdByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated user UID who registered the visit."
+        },
+        "staffUids": {
+          "type": "array",
+          "description": "Bounded list of up to 10 authorized staff UIDs."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        },
+        "completedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when consultation was completed."
+        }
+      },
+      "required": [
+        "visitId",
+        "visitDate",
+        "tokenNumber",
+        "tokenFormatted",
+        "patientName",
+        "age",
+        "gender",
+        "countryCode",
+        "whatsappNumber",
+        "symptoms",
+        "vitals",
+        "consultationFee",
+        "paymentMode",
+        "paymentStatus",
+        "status",
+        "diagnosis",
+        "medicines",
+        "doctorNotes",
+        "followUpDate",
+        "clinicId",
+        "ownerUid",
+        "createdByUid",
+        "staffUids",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "RxTemplate": {
+      "title": "RxTemplate",
+      "description": "Saved clinical prescription preset template for 1-click doctor prescribing.",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Template label."
+        },
+        "diagnosis": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300,
+          "description": "Default diagnosis string."
+        },
+        "medicines": {
+          "type": "array",
+          "description": "Pre-populated medicines array (max 25)."
+        },
+        "doctorNotes": {
+          "type": "string",
+          "maxLength": 1000,
+          "description": "Default advice and instructions."
+        },
+        "clinicId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent clinic ID."
+        },
+        "ownerUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Clinic owner UID."
+        },
+        "staffUids": {
+          "type": "array",
+          "description": "Bounded list of authorized clinic staff UIDs."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server last update timestamp."
+        }
+      },
+      "required": [
+        "name",
+        "diagnosis",
+        "medicines",
+        "doctorNotes",
+        "clinicId",
+        "ownerUid",
+        "staffUids",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/clinics/{clinicId}": {
+      "schema": { "$ref": "#/entities/Clinic" },
+      "description": "Clinic profile and staff authorization root."
+    },
+    "/clinics/{clinicId}/counters/{dateKey}": {
+      "schema": { "$ref": "#/entities/VisitCounter" },
+      "description": "Daily incremental queue token counter."
+    },
+    "/clinics/{clinicId}/visits/{visitId}": {
+      "schema": { "$ref": "#/entities/PatientVisit" },
+      "description": "Patient visit registrations, vitals, billing, and clinical prescriptions."
+    },
+    "/clinics/{clinicId}/rxTemplates/{templateId}": {
+      "schema": { "$ref": "#/entities/RxTemplate" },
+      "description": "Saved custom prescription templates for rapid consultation entry."
+    }
+  }
+}

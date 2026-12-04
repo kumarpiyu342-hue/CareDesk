@@ -1,0 +1,383 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // 1. Global Safety Net: Default-Deny Catch-All
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Primitive Helpers
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidDateKey(dateKey) {
+      return dateKey is string && dateKey.size() == 10 && dateKey.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$');
+    }
+
+    function isValidOptionalDateKey(dateKey) {
+      return dateKey is string && dateKey.size() <= 10 && dateKey.matches('^(|[0-9]{4}-[0-9]{2}-[0-9]{2})$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBoundedUidList(listVal) {
+      return listVal is list && listVal.size() <= 10 && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 128));
+    }
+
+    function isValidVitals(vitals) {
+      return vitals is map
+        && vitals.keys().hasAll(['bp', 'temp', 'weight', 'spo2'])
+        && vitals.keys().hasOnly(['bp', 'temp', 'weight', 'spo2'])
+        && vitals.bp is string && vitals.bp.size() <= 20
+        && vitals.temp is string && vitals.temp.size() <= 20
+        && vitals.weight is string && vitals.weight.size() <= 20
+        && vitals.spo2 is string && vitals.spo2.size() <= 20;
+    }
+
+    function isValidMedicineItem(item) {
+      return item is map
+        && item.keys().hasAll(['name', 'dosage', 'duration', 'instructions'])
+        && item.keys().hasOnly(['name', 'dosage', 'duration', 'instructions'])
+        && item.name is string && item.name.size() >= 1 && item.name.size() <= 120
+        && item.dosage is string && item.dosage.size() >= 1 && item.dosage.size() <= 40
+        && item.duration is string && item.duration.size() >= 1 && item.duration.size() <= 40
+        && item.instructions is string && item.instructions.size() <= 150;
+    }
+
+    function isValidMedicinesList(meds) {
+      return meds is list && meds.size() <= 25 && (meds.size() == 0 || isValidMedicineItem(meds[0]));
+    }
+
+    // 3. Entity Validation Blueprints (No existing()/diff() inside helpers)
+    function isValidClinic(data) {
+      return data.keys().hasAll([
+          'clinicName', 'doctorName', 'doctorQualifications', 'registrationNumber',
+          'clinicAddress', 'clinicPhone', 'clinicTimings', 'doctorPin',
+          'ownerUid', 'staffUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'clinicName', 'doctorName', 'doctorQualifications', 'registrationNumber',
+          'clinicAddress', 'clinicPhone', 'clinicTimings', 'doctorPin',
+          'ownerUid', 'staffUids', 'createdAt', 'updatedAt'
+        ])
+        && data.clinicName is string && data.clinicName.size() >= 2 && data.clinicName.size() <= 120
+        && data.doctorName is string && data.doctorName.size() >= 2 && data.doctorName.size() <= 100
+        && data.doctorQualifications is string && data.doctorQualifications.size() >= 2 && data.doctorQualifications.size() <= 150
+        && data.registrationNumber is string && data.registrationNumber.size() >= 2 && data.registrationNumber.size() <= 60
+        && data.clinicAddress is string && data.clinicAddress.size() >= 3 && data.clinicAddress.size() <= 250
+        && data.clinicPhone is string && data.clinicPhone.size() >= 5 && data.clinicPhone.size() <= 30
+        && data.clinicTimings is string && data.clinicTimings.size() >= 3 && data.clinicTimings.size() <= 120
+        && data.doctorPin is string && data.doctorPin.size() <= 6 && data.doctorPin.matches('^(|[0-9]{4,6})$')
+        && isValidId(data.ownerUid)
+        && isBoundedUidList(data.staffUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCounter(data, dateKey) {
+      return data.keys().hasAll(['dateKey', 'lastToken', 'ownerUid', 'updatedAt'])
+        && data.keys().hasOnly(['dateKey', 'lastToken', 'ownerUid', 'updatedAt'])
+        && data.dateKey == dateKey
+        && isValidDateKey(data.dateKey)
+        && data.lastToken is int && data.lastToken >= 1 && data.lastToken <= 9999
+        && isValidId(data.ownerUid)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPatientVisitCore(data, clinicId) {
+      return data.clinicId == clinicId
+        && isValidId(data.clinicId)
+        && isValidId(data.ownerUid)
+        && isValidId(data.createdByUid)
+        && isBoundedUidList(data.staffUids)
+        && data.visitId is string && data.visitId.size() >= 8 && data.visitId.size() <= 32 && data.visitId.matches('^[A-Z0-9\\-]+$')
+        && isValidDateKey(data.visitDate)
+        && data.tokenNumber is int && data.tokenNumber >= 1 && data.tokenNumber <= 9999
+        && data.tokenFormatted is string && data.tokenFormatted.size() >= 4 && data.tokenFormatted.size() <= 6 && data.tokenFormatted.matches('^#[0-9]{3,4}$')
+        && data.patientName is string && data.patientName.size() >= 1 && data.patientName.size() <= 100
+        && data.age is int && data.age >= 0 && data.age <= 130
+        && data.gender in ['Male', 'Female', 'Other']
+        && data.countryCode is string && data.countryCode.size() >= 2 && data.countryCode.size() <= 6 && data.countryCode.matches('^\\+[0-9]{1,4}$')
+        && data.whatsappNumber is string && data.whatsappNumber.size() >= 6 && data.whatsappNumber.size() <= 15 && data.whatsappNumber.matches('^[0-9]{6,15}$')
+        && data.symptoms is string && data.symptoms.size() >= 1 && data.symptoms.size() <= 500
+        && data.status in ['waiting', 'completed']
+        && data.diagnosis is string && data.diagnosis.size() <= 300
+        && isValidMedicinesList(data.medicines)
+        && data.doctorNotes is string && data.doctorNotes.size() <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp
+        && (!('vitals' in data) || isValidVitals(data.vitals))
+        && (!('consultationFee' in data) || (data.consultationFee is number && data.consultationFee >= 0 && data.consultationFee <= 100000))
+        && (!('paymentMode' in data) || data.paymentMode in ['Cash', 'UPI', 'Card', 'Free'])
+        && (!('paymentStatus' in data) || data.paymentStatus in ['Paid', 'Pending'])
+        && (!('followUpDate' in data) || isValidOptionalDateKey(data.followUpDate));
+    }
+
+    function isValidPatientVisitCreate(data, clinicId) {
+      return data.keys().hasAll([
+          'visitId', 'visitDate', 'tokenNumber', 'tokenFormatted',
+          'patientName', 'age', 'gender', 'countryCode', 'whatsappNumber',
+          'symptoms', 'vitals', 'consultationFee', 'paymentMode', 'paymentStatus',
+          'status', 'diagnosis', 'medicines', 'doctorNotes', 'followUpDate',
+          'clinicId', 'ownerUid', 'createdByUid', 'staffUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'visitId', 'visitDate', 'tokenNumber', 'tokenFormatted',
+          'patientName', 'age', 'gender', 'countryCode', 'whatsappNumber',
+          'symptoms', 'vitals', 'consultationFee', 'paymentMode', 'paymentStatus',
+          'status', 'diagnosis', 'medicines', 'doctorNotes', 'followUpDate',
+          'clinicId', 'ownerUid', 'createdByUid', 'staffUids', 'createdAt', 'updatedAt'
+        ])
+        && isValidPatientVisitCore(data, clinicId)
+        && data.status == 'waiting'
+        && data.diagnosis == ''
+        && data.medicines.size() == 0
+        && data.doctorNotes == ''
+        && data.followUpDate == '';
+    }
+
+    function isValidPatientVisitUpdate(data) {
+      return data.keys().hasAll([
+          'visitId', 'visitDate', 'tokenNumber', 'tokenFormatted',
+          'patientName', 'age', 'gender', 'countryCode', 'whatsappNumber',
+          'symptoms', 'status', 'diagnosis', 'medicines', 'doctorNotes',
+          'clinicId', 'ownerUid', 'createdByUid', 'staffUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'visitId', 'visitDate', 'tokenNumber', 'tokenFormatted',
+          'patientName', 'age', 'gender', 'countryCode', 'whatsappNumber',
+          'symptoms', 'vitals', 'consultationFee', 'paymentMode', 'paymentStatus',
+          'status', 'diagnosis', 'medicines', 'doctorNotes', 'followUpDate',
+          'clinicId', 'ownerUid', 'createdByUid', 'staffUids', 'createdAt', 'updatedAt', 'completedAt'
+        ])
+        && isValidPatientVisitCore(data, data.clinicId)
+        && (!('completedAt' in data) || data.completedAt is timestamp);
+    }
+
+    function isValidRxTemplate(data, clinicId) {
+      return data.keys().hasAll([
+          'name', 'diagnosis', 'medicines', 'doctorNotes',
+          'clinicId', 'ownerUid', 'staffUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'name', 'diagnosis', 'medicines', 'doctorNotes',
+          'clinicId', 'ownerUid', 'staffUids', 'createdAt', 'updatedAt'
+        ])
+        && data.clinicId == clinicId
+        && isValidId(data.clinicId)
+        && isValidId(data.ownerUid)
+        && isBoundedUidList(data.staffUids)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 80
+        && data.diagnosis is string && data.diagnosis.size() >= 1 && data.diagnosis.size() <= 300
+        && isValidMedicinesList(data.medicines)
+        && data.doctorNotes is string && data.doctorNotes.size() <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // 4. Master Gate Helpers
+    function isClinicOwner(clinicId) {
+      return get(/databases/$(database)/documents/clinics/$(clinicId)).data.ownerUid == request.auth.uid;
+    }
+
+    function isClinicMember(clinicId) {
+      let clinicData = get(/databases/$(database)/documents/clinics/$(clinicId)).data;
+      return clinicData.ownerUid == request.auth.uid || request.auth.uid in clinicData.staffUids;
+    }
+
+    // 5. Clinics Collection
+    match /clinics/{clinicId} {
+      allow get: if isVerifiedUser()
+        && isValidId(clinicId)
+        && (existing().ownerUid == request.auth.uid || request.auth.uid in existing().staffUids);
+
+      allow list: if isVerifiedUser()
+        && (existing().ownerUid == request.auth.uid || request.auth.uid in existing().staffUids);
+
+      allow create: if isVerifiedUser()
+        && isValidId(clinicId)
+        && isValidClinic(incoming())
+        && incoming().ownerUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(clinicId)
+        && isValidClinic(incoming())
+        && existing().ownerUid == request.auth.uid
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'clinicName', 'doctorName', 'doctorQualifications', 'registrationNumber',
+            'clinicAddress', 'clinicPhone', 'clinicTimings', 'doctorPin', 'staffUids', 'updatedAt'
+          ])
+        );
+
+      allow delete: if false;
+
+      // Daily Atomic Queue Counter Subcollection
+      match /counters/{dateKey} {
+        allow get: if isVerifiedUser()
+          && isValidId(clinicId)
+          && isValidDateKey(dateKey)
+          && exists(/databases/$(database)/documents/clinics/$(clinicId))
+          && isClinicMember(clinicId);
+
+        allow list: if isVerifiedUser()
+          && existing().ownerUid == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isValidId(clinicId)
+          && isValidDateKey(dateKey)
+          && isValidCounter(incoming(), dateKey)
+          && incoming().lastToken == 1
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/clinics/$(clinicId))
+          && isClinicMember(clinicId)
+          && incoming().ownerUid == get(/databases/$(database)/documents/clinics/$(clinicId)).data.ownerUid;
+
+        allow update: if isVerifiedUser()
+          && isValidId(clinicId)
+          && isValidDateKey(dateKey)
+          && isValidCounter(incoming(), dateKey)
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().dateKey == existing().dateKey
+          && incoming().lastToken == existing().lastToken + 1
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['lastToken', 'updatedAt'])
+          && exists(/databases/$(database)/documents/clinics/$(clinicId))
+          && isClinicMember(clinicId);
+
+        allow delete: if false;
+      }
+
+      // Patient Visits & Prescriptions Subcollection
+      match /visits/{visitId} {
+        allow get: if isVerifiedUser()
+          && isValidId(clinicId)
+          && isValidId(visitId)
+          && exists(/databases/$(database)/documents/clinics/$(clinicId))
+          && isClinicMember(clinicId);
+
+        allow list: if isVerifiedUser()
+          && (existing().ownerUid == request.auth.uid || request.auth.uid in existing().staffUids);
+
+        allow create: if isVerifiedUser()
+          && isValidId(clinicId)
+          && isValidId(visitId)
+          && isValidPatientVisitCreate(incoming(), clinicId)
+          && incoming().createdByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/clinics/$(clinicId))
+          && isClinicMember(clinicId)
+          && incoming().ownerUid == get(/databases/$(database)/documents/clinics/$(clinicId)).data.ownerUid
+          && existsAfter(/databases/$(database)/documents/clinics/$(clinicId)/counters/$(incoming().visitDate))
+          && getAfter(/databases/$(database)/documents/clinics/$(clinicId)/counters/$(incoming().visitDate)).data.lastToken >= incoming().tokenNumber;
+
+        allow update: if isVerifiedUser()
+          && isValidId(clinicId)
+          && isValidId(visitId)
+          && isValidPatientVisitUpdate(incoming())
+          && incoming().visitId == existing().visitId
+          && incoming().visitDate == existing().visitDate
+          && incoming().tokenNumber == existing().tokenNumber
+          && incoming().tokenFormatted == existing().tokenFormatted
+          && incoming().clinicId == existing().clinicId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdByUid == existing().createdByUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/clinics/$(clinicId))
+          && isClinicMember(clinicId)
+          && (
+            // Action 1: Doctor completes consultation (Terminal Medical Transition)
+            (
+              existing().status == 'waiting'
+              && incoming().status == 'completed'
+              && incoming().diagnosis.size() >= 1
+              && incoming().completedAt == request.time
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'status', 'diagnosis', 'medicines', 'doctorNotes', 'followUpDate', 'vitals', 'completedAt', 'updatedAt'
+              ])
+            ) ||
+            // Action 2: Receptionist edits waiting patient demographics/vitals/billing
+            (
+              existing().status == 'waiting'
+              && incoming().status == 'waiting'
+              && !('completedAt' in incoming())
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'patientName', 'age', 'gender', 'countryCode', 'whatsappNumber', 'symptoms',
+                'vitals', 'consultationFee', 'paymentMode', 'paymentStatus', 'updatedAt'
+              ])
+            ) ||
+            // Action 3: Settle pending payment on completed visit without mutating medical fields
+            (
+              existing().status == 'completed'
+              && incoming().status == 'completed'
+              && (!('paymentStatus' in existing()) || existing().paymentStatus == 'Pending')
+              && incoming().paymentStatus == 'Paid'
+              && incoming().diff(existing()).affectedKeys().hasOnly([
+                'paymentStatus', 'paymentMode', 'consultationFee', 'updatedAt'
+              ])
+            )
+          );
+
+        allow delete: if isVerifiedUser()
+          && isValidId(clinicId)
+          && isValidId(visitId)
+          && existing().status == 'waiting'
+          && exists(/databases/$(database)/documents/clinics/$(clinicId))
+          && isClinicOwner(clinicId);
+      }
+
+      // Custom Saved Rx Templates Subcollection
+      match /rxTemplates/{templateId} {
+        allow get: if isVerifiedUser()
+          && isValidId(clinicId)
+          && isValidId(templateId)
+          && exists(/databases/$(database)/documents/clinics/$(clinicId))
+          && isClinicMember(clinicId);
+
+        allow list: if isVerifiedUser()
+          && (existing().ownerUid == request.auth.uid || request.auth.uid in existing().staffUids);
+
+        allow create: if isVerifiedUser()
+          && isValidId(clinicId)
+          && isValidId(templateId)
+          && isValidRxTemplate(incoming(), clinicId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/clinics/$(clinicId))
+          && isClinicMember(clinicId)
+          && incoming().ownerUid == get(/databases/$(database)/documents/clinics/$(clinicId)).data.ownerUid;
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(clinicId)
+          && isValidId(templateId)
+          && exists(/databases/$(database)/documents/clinics/$(clinicId))
+          && isClinicMember(clinicId);
+      }
+    }
+  }
+}

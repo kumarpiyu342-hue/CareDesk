@@ -1,0 +1,6 @@
+{
+  "name": "CLINIQ",
+  "description": "Mobile-first 3-step paperless clinic management web app with real-time reception queue, doctor consultation pad, WhatsApp prescription sharing, and A4 print layout.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
