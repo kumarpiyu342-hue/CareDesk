@@ -1,4 +1,10 @@
-import { Printer, X } from 'lucide-react';
+import { useState } from 'react';
+import { FileDown, MessageCircle, Printer, Share2, X } from 'lucide-react';
+import {
+  downloadPrescriptionPdf,
+  sharePrescriptionPdfOnWhatsApp,
+  type PdfWhatsAppResult,
+} from '../lib/pdfPrescription';
 import { formatDisplayDate } from '../lib/whatsapp';
 import type { ClinicProfile, PatientVisit } from '../types/clinic';
 
@@ -195,6 +201,9 @@ export function PrescriptionPrintSheet({
   visit,
   onClose,
 }: PrescriptionPrintSheetProps) {
+  const [sharingPdf, setSharingPdf] = useState(false);
+  const [pdfNotice, setPdfNotice] = useState<PdfWhatsAppResult | null>(null);
+
   if (!visit) return null;
 
   return (
@@ -202,33 +211,77 @@ export function PrescriptionPrintSheet({
       {/* Screen Preview Overlay (Hidden when printing) */}
       <div className="no-print fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm overflow-y-auto p-3 sm:p-6">
         <div className="max-w-4xl mx-auto">
-          <div className="sticky top-0 z-10 mb-4 bg-white border border-slate-200 rounded-2xl px-4 py-3 flex items-center justify-between gap-3 shadow-sm">
-            <div>
-              <h2 className="font-display text-sm sm:text-base font-bold text-slate-900">
-                A4 Prescription Preview · {visit.tokenFormatted}
-              </h2>
-              <p className="text-xs text-slate-500">
-                {visit.patientName} · {visit.visitId}
-              </p>
+          <div className="sticky top-0 z-10 mb-4 bg-white border border-slate-200 rounded-2xl px-4 py-3 space-y-2 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="font-display text-sm sm:text-base font-bold text-slate-900">
+                  A4 Prescription Preview · {visit.tokenFormatted}
+                </h2>
+                <p className="text-xs text-slate-500">
+                  {visit.patientName} · {visit.visitId}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={sharingPdf}
+                  onClick={async () => {
+                    setSharingPdf(true);
+                    try {
+                      const res = await sharePrescriptionPdfOnWhatsApp(visit, clinic);
+                      setPdfNotice(res);
+                    } finally {
+                      setSharingPdf(false);
+                    }
+                  }}
+                  className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Share2 className="w-4 h-4" />
+                  <span>{sharingPdf ? 'Preparing PDF...' : 'PDF WhatsApp'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => downloadPrescriptionPdf(visit, clinic)}
+                  className="min-h-[42px] inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <FileDown className="w-4 h-4 text-sky-700" />
+                  <span>PDF</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="min-h-[42px] inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  <Printer className="w-4 h-4" />
+                  <span>Print A4</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  aria-label="Close print preview"
+                  className="min-h-[42px] min-w-[42px] inline-flex items-center justify-center rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-600 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
             </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => window.print()}
-                className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-sky-700 hover:bg-sky-800 text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer"
-              >
-                <Printer className="w-4 h-4" />
-                <span>Print A4 Prescription</span>
-              </button>
-              <button
-                type="button"
-                onClick={onClose}
-                aria-label="Close print preview"
-                className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center rounded-xl border border-slate-200 hover:bg-slate-100 text-slate-600 cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
+
+            {pdfNotice && pdfNotice.mode === 'downloaded' && (
+              <div className="p-2.5 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900">
+                <span>
+                  PDF downloaded ({pdfNotice.fileName}) — open WhatsApp to attach.
+                </span>
+                <a
+                  href={pdfNotice.whatsappUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center gap-1 font-bold text-emerald-800 underline"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>Open WhatsApp</span>
+                </a>
+              </div>
+            )}
           </div>
 
           <div className="shadow-xl rounded-xl overflow-hidden">

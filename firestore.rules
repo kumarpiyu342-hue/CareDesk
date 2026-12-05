@@ -36,6 +36,10 @@ service cloud.firestore {
       return isSignedIn() && request.auth.token.email_verified == true;
     }
 
+    function isSuperAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'kumarpiyu342@gmail.com';
+    }
+
     function isBoundedUidList(listVal) {
       return listVal is list && listVal.size() <= 10 && (listVal.size() == 0 || (listVal[0] is string && listVal[0].size() <= 128));
     }
@@ -74,7 +78,10 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'clinicName', 'doctorName', 'doctorQualifications', 'registrationNumber',
           'clinicAddress', 'clinicPhone', 'clinicTimings', 'doctorPin',
-          'ownerUid', 'staffUids', 'createdAt', 'updatedAt'
+          'ownerUid', 'staffUids',
+          'subscriptionValidUntil', 'subscriptionPlan', 'subscriptionStatus', 'subscriptionNotes',
+          'lastCalledVisitId', 'lastCalledToken', 'lastCalledPatientName', 'lastCalledAt',
+          'createdAt', 'updatedAt'
         ])
         && data.clinicName is string && data.clinicName.size() >= 2 && data.clinicName.size() <= 120
         && data.doctorName is string && data.doctorName.size() >= 2 && data.doctorName.size() <= 100
@@ -84,8 +91,39 @@ service cloud.firestore {
         && data.clinicPhone is string && data.clinicPhone.size() >= 5 && data.clinicPhone.size() <= 30
         && data.clinicTimings is string && data.clinicTimings.size() >= 3 && data.clinicTimings.size() <= 120
         && data.doctorPin is string && data.doctorPin.size() <= 6 && data.doctorPin.matches('^(|[0-9]{4,6})$')
+        && (!('subscriptionValidUntil' in data) || isValidOptionalDateKey(data.subscriptionValidUntil))
+        && (!('subscriptionPlan' in data) || data.subscriptionPlan in ['Trial', 'Monthly', 'Quarterly', 'Annual', 'Lifetime'])
+        && (!('subscriptionStatus' in data) || data.subscriptionStatus in ['active', 'suspended'])
+        && (!('subscriptionNotes' in data) || (data.subscriptionNotes is string && data.subscriptionNotes.size() <= 200))
+        && (!('lastCalledVisitId' in data) || (data.lastCalledVisitId is string && data.lastCalledVisitId.size() <= 64))
+        && (!('lastCalledToken' in data) || (data.lastCalledToken is string && data.lastCalledToken.size() <= 10))
+        && (!('lastCalledPatientName' in data) || (data.lastCalledPatientName is string && data.lastCalledPatientName.size() <= 100))
+        && (!('lastCalledAt' in data) || data.lastCalledAt is number)
         && isValidId(data.ownerUid)
         && isBoundedUidList(data.staffUids)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClinicMedicine(data, clinicId) {
+      return data.keys().hasAll([
+          'id', 'name', 'category', 'defaultDosage', 'defaultDuration', 'defaultInstructions',
+          'clinicId', 'ownerUid', 'staffUids', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id', 'name', 'category', 'defaultDosage', 'defaultDuration', 'defaultInstructions',
+          'stockNote', 'clinicId', 'ownerUid', 'staffUids', 'isBuiltIn', 'createdAt', 'updatedAt'
+        ])
+        && data.clinicId == clinicId
+        && isValidId(data.clinicId)
+        && isValidId(data.ownerUid)
+        && isBoundedUidList(data.staffUids)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 120
+        && data.category is string && data.category.size() <= 60
+        && data.defaultDosage is string && data.defaultDosage.size() <= 40
+        && data.defaultDuration is string && data.defaultDuration.size() <= 40
+        && data.defaultInstructions is string && data.defaultInstructions.size() <= 150
+        && (!('stockNote' in data) || (data.stockNote is string && data.stockNote.size() <= 60))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -205,10 +243,18 @@ service cloud.firestore {
     match /clinics/{clinicId} {
       allow get: if isVerifiedUser()
         && isValidId(clinicId)
-        && (existing().ownerUid == request.auth.uid || request.auth.uid in existing().staffUids);
+        && (
+          existing().ownerUid == request.auth.uid
+          || request.auth.uid in existing().staffUids
+          || isSuperAdmin()
+        );
 
       allow list: if isVerifiedUser()
-        && (existing().ownerUid == request.auth.uid || request.auth.uid in existing().staffUids);
+        && (
+          existing().ownerUid == request.auth.uid
+          || request.auth.uid in existing().staffUids
+          || isSuperAdmin()
+        );
 
       allow create: if isVerifiedUser()
         && isValidId(clinicId)
@@ -220,15 +266,29 @@ service cloud.firestore {
       allow update: if isVerifiedUser()
         && isValidId(clinicId)
         && isValidClinic(incoming())
-        && existing().ownerUid == request.auth.uid
         && incoming().ownerUid == existing().ownerUid
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          incoming().diff(existing()).affectedKeys().hasOnly([
-            'clinicName', 'doctorName', 'doctorQualifications', 'registrationNumber',
-            'clinicAddress', 'clinicPhone', 'clinicTimings', 'doctorPin', 'staffUids', 'updatedAt'
-          ])
+          (
+            existing().ownerUid == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'clinicName', 'doctorName', 'doctorQualifications', 'registrationNumber',
+              'clinicAddress', 'clinicPhone', 'clinicTimings', 'doctorPin', 'staffUids',
+              'lastCalledVisitId', 'lastCalledToken', 'lastCalledPatientName', 'lastCalledAt',
+              'updatedAt'
+            ])
+          ) || (
+            request.auth.uid in existing().staffUids
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'lastCalledVisitId', 'lastCalledToken', 'lastCalledPatientName', 'lastCalledAt', 'updatedAt'
+            ])
+          ) || (
+            isSuperAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'subscriptionValidUntil', 'subscriptionPlan', 'subscriptionStatus', 'subscriptionNotes', 'updatedAt'
+            ])
+          )
         );
 
       allow delete: if false;
@@ -375,6 +435,44 @@ service cloud.firestore {
         allow delete: if isVerifiedUser()
           && isValidId(clinicId)
           && isValidId(templateId)
+          && exists(/databases/$(database)/documents/clinics/$(clinicId))
+          && isClinicMember(clinicId);
+      }
+      // Clinic Dawai List (Medicines Master Catalog)
+      match /medicines/{medicineId} {
+        allow get: if isVerifiedUser()
+          && isValidId(clinicId)
+          && isValidId(medicineId)
+          && exists(/databases/$(database)/documents/clinics/$(clinicId))
+          && isClinicMember(clinicId);
+
+        allow list: if isVerifiedUser()
+          && (existing().ownerUid == request.auth.uid || request.auth.uid in existing().staffUids);
+
+        allow create: if isVerifiedUser()
+          && isValidId(clinicId)
+          && isValidId(medicineId)
+          && isValidClinicMedicine(incoming(), clinicId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/clinics/$(clinicId))
+          && isClinicMember(clinicId)
+          && incoming().ownerUid == get(/databases/$(database)/documents/clinics/$(clinicId)).data.ownerUid;
+
+        allow update: if isVerifiedUser()
+          && isValidId(clinicId)
+          && isValidId(medicineId)
+          && isValidClinicMedicine(incoming(), clinicId)
+          && incoming().clinicId == existing().clinicId
+          && incoming().ownerUid == existing().ownerUid
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && exists(/databases/$(database)/documents/clinics/$(clinicId))
+          && isClinicMember(clinicId);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(clinicId)
+          && isValidId(medicineId)
           && exists(/databases/$(database)/documents/clinics/$(clinicId))
           && isClinicMember(clinicId);
       }

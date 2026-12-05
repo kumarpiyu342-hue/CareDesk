@@ -1,4 +1,4 @@
-name: Build CLINIQ Android APK
+name: Build CareDesk Android APK
 
 on:
   push:
@@ -53,7 +53,7 @@ jobs:
       - name: Upload Debug APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: CLINIQ-debug-apk
+          name: CareDesk-debug-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
 
@@ -78,6 +78,6 @@ jobs:
         if: ${{ secrets.ANDROID_KEYSTORE_BASE64 != '' }}
         uses: actions/upload-artifact@v4
         with:
-          name: CLINIQ-release-apk
+          name: CareDesk-release-apk
           path: android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error

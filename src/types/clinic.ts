@@ -1,8 +1,18 @@
 export type VisitStatus = 'waiting' | 'completed';
 export type GenderOption = 'Male' | 'Female' | 'Other';
-export type WorkspaceRole = 'receptionist' | 'doctor' | 'analytics';
+export type WorkspaceRole =
+  | 'receptionist'
+  | 'doctor'
+  | 'medicines'
+  | 'history'
+  | 'analytics'
+  | 'admin';
 export type PaymentMode = 'Cash' | 'UPI' | 'Card' | 'Free';
 export type PaymentStatus = 'Paid' | 'Pending';
+export type SubscriptionPlan = 'Trial' | 'Monthly' | 'Quarterly' | 'Annual' | 'Lifetime';
+export type SubscriptionStatus = 'active' | 'suspended';
+
+export const SUPER_ADMIN_EMAIL = 'kumarpiyu342@gmail.com';
 
 export interface PatientVitals {
   bp: string;
@@ -16,6 +26,20 @@ export interface MedicineItem {
   dosage: string;
   duration: string;
   instructions: string;
+}
+
+export interface ClinicMedicine {
+  id: string;
+  name: string;
+  category: string;
+  defaultDosage: string;
+  defaultDuration: string;
+  defaultInstructions: string;
+  stockNote?: string;
+  clinicId?: string;
+  ownerUid?: string;
+  staffUids?: string[];
+  isBuiltIn?: boolean;
 }
 
 export interface RxTemplate {
@@ -42,6 +66,14 @@ export interface ClinicProfile {
   doctorPin: string;
   ownerUid: string;
   staffUids: string[];
+  subscriptionValidUntil?: string;
+  subscriptionPlan?: SubscriptionPlan;
+  subscriptionStatus?: SubscriptionStatus;
+  subscriptionNotes?: string;
+  lastCalledVisitId?: string;
+  lastCalledToken?: string;
+  lastCalledPatientName?: string;
+  lastCalledAt?: number;
   createdAt?: unknown;
   updatedAt?: unknown;
 }
@@ -103,6 +135,117 @@ export const EMPTY_VITALS: PatientVitals = {
   weight: '',
   spo2: '',
 };
+
+export const DEFAULT_CLINIC_MEDICINES: Omit<ClinicMedicine, 'id'>[] = [
+  {
+    name: 'Tab. Paracetamol 650mg',
+    category: 'Fever & Pain',
+    defaultDosage: '1-0-1',
+    defaultDuration: '3 days',
+    defaultInstructions: 'After food (SOS for fever)',
+    stockNote: 'In Stock',
+    isBuiltIn: true,
+  },
+  {
+    name: 'Tab. Paracetamol 500mg',
+    category: 'Fever & Pain',
+    defaultDosage: '1-0-1',
+    defaultDuration: '3 days',
+    defaultInstructions: 'After food',
+    stockNote: 'In Stock',
+    isBuiltIn: true,
+  },
+  {
+    name: 'Tab. Cetirizine 10mg',
+    category: 'Allergy & Cold',
+    defaultDosage: '0-0-1',
+    defaultDuration: '5 days',
+    defaultInstructions: 'At bedtime',
+    stockNote: 'In Stock',
+    isBuiltIn: true,
+  },
+  {
+    name: 'Tab. Montelukast + Levocetirizine',
+    category: 'Allergy & Cold',
+    defaultDosage: '0-0-1',
+    defaultDuration: '10 days',
+    defaultInstructions: 'After dinner',
+    stockNote: 'In Stock',
+    isBuiltIn: true,
+  },
+  {
+    name: 'Tab. Pantoprazole 40mg',
+    category: 'Gastric / Acidity',
+    defaultDosage: '1-0-0',
+    defaultDuration: '7 days',
+    defaultInstructions: 'Before breakfast',
+    stockNote: 'In Stock',
+    isBuiltIn: true,
+  },
+  {
+    name: 'Syp. Sucralfate + Oxetacaine 10ml',
+    category: 'Gastric / Acidity',
+    defaultDosage: '1-1-1',
+    defaultDuration: '5 days',
+    defaultInstructions: '15 mins before meals',
+    stockNote: 'In Stock',
+    isBuiltIn: true,
+  },
+  {
+    name: 'Cap. Amoxicillin 500mg',
+    category: 'Antibiotic',
+    defaultDosage: '1-0-1',
+    defaultDuration: '5 days',
+    defaultInstructions: 'After food',
+    stockNote: 'In Stock',
+    isBuiltIn: true,
+  },
+  {
+    name: 'Tab. Azithromycin 500mg',
+    category: 'Antibiotic',
+    defaultDosage: '1-0-0',
+    defaultDuration: '3 days',
+    defaultInstructions: 'After food',
+    stockNote: 'In Stock',
+    isBuiltIn: true,
+  },
+  {
+    name: 'Tab. Aceclofenac 100mg + Paracetamol 325mg',
+    category: 'Pain & Ortho',
+    defaultDosage: '1-0-1',
+    defaultDuration: '5 days',
+    defaultInstructions: 'After food',
+    stockNote: 'In Stock',
+    isBuiltIn: true,
+  },
+  {
+    name: 'Syp. Ambroxol 15mg/5ml',
+    category: 'Cough & Respiratory',
+    defaultDosage: '1-1-1',
+    defaultDuration: '5 days',
+    defaultInstructions: '10ml after food',
+    stockNote: 'In Stock',
+    isBuiltIn: true,
+  },
+  {
+    name: 'Cap. Vitamin D3 60000 IU',
+    category: 'Vitamins',
+    defaultDosage: '1-0-0',
+    defaultDuration: 'Weekly (4 wks)',
+    defaultInstructions: 'With warm milk',
+    stockNote: 'In Stock',
+    isBuiltIn: true,
+  },
+  {
+    name: 'ORS Powder Sachet',
+    category: 'Hydration',
+    defaultDosage: 'SOS',
+    defaultDuration: '3 days',
+    defaultInstructions: 'Mix 1 sachet in 1L water',
+    stockNote: 'In Stock',
+    isBuiltIn: true,
+  },
+];
 
 export const VALIDATION_LIMITS = {
   clinicName: { min: 2, max: 120 },

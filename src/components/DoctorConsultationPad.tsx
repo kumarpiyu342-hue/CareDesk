@@ -1,24 +1,38 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity,
   ArrowLeft,
+  Bell,
+  BellOff,
+  BellRing,
   BookmarkPlus,
   Calendar,
   CheckCircle2,
   ChevronRight,
+  FileDown,
   History,
   MessageCircle,
+  Pill,
   Plus,
   Printer,
+  Share2,
   Stethoscope,
   Trash2,
   X,
 } from 'lucide-react';
+import { playNewPatientArrivalBell } from '../lib/ghanti';
+import { triggerHaptic } from '../lib/haptics';
+import {
+  downloadPrescriptionPdf,
+  sharePrescriptionPdfOnWhatsApp,
+  type PdfWhatsAppResult,
+} from '../lib/pdfPrescription';
 import { buildWhatsAppPrescriptionUrl } from '../lib/whatsapp';
 import {
   BUILT_IN_RX_TEMPLATES,
   EMPTY_VITALS,
   VALIDATION_LIMITS,
+  type ClinicMedicine,
   type ClinicProfile,
   type ConsultationInput,
   type MedicineItem,
@@ -32,8 +46,10 @@ interface DoctorConsultationPadProps {
   visits: PatientVisit[];
   visitsLoading: boolean;
   rxTemplates: RxTemplate[];
+  clinicMedicines: ClinicMedicine[];
   selectedDate: string;
   onCompleteConsultation: (visitId: string, input: ConsultationInput) => Promise<void>;
+  onCallPatientToken: (visit: PatientVisit, speak?: boolean) => Promise<void>;
   onSaveRxTemplate: (input: {
     name: string;
     diagnosis: string;
@@ -43,6 +59,13 @@ interface DoctorConsultationPadProps {
   onDeleteRxTemplate: (templateId: string) => Promise<void>;
   onPrintPrescription: (visit: PatientVisit) => void;
   onSelectPatientHistory: (visit: PatientVisit) => void;
+  onOpenMedicineList?: () => void;
+  prefillRxDraft?: {
+    diagnosis: string;
+    medicines: MedicineItem[];
+    doctorNotes: string;
+  } | null;
+  onClearPrefillRxDraft?: () => void;
 }
 
 const EMPTY_MEDICINE: MedicineItem = {
@@ -83,12 +106,17 @@ export function DoctorConsultationPad({
   visits,
   visitsLoading,
   rxTemplates,
+  clinicMedicines,
   selectedDate,
   onCompleteConsultation,
+  onCallPatientToken,
   onSaveRxTemplate,
   onDeleteRxTemplate,
   onPrintPrescription,
   onSelectPatientHistory,
+  onOpenMedicineList,
+  prefillRxDraft,
+  onClearPrefillRxDraft,
 }: DoctorConsultationPadProps) {
   const waitingQueue = useMemo(() => {
     return visits
@@ -117,6 +145,23 @@ export function DoctorConsultationPad({
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [justCompletedVisit, setJustCompletedVisit] = useState<PatientVisit | null>(null);
+  const [pdfNotice, setPdfNotice] = useState<PdfWhatsAppResult | null>(null);
+  const [sharingPdf, setSharingPdf] = useState(false);
+  const [arrivalBellEnabled, setArrivalBellEnabled] = useState(true);
+  const prevWaitingCountRef = useRef<number | null>(null);
+
+  // Ring soft arrival ghanti when a new patient enters the waiting queue
+  useEffect(() => {
+    if (visitsLoading) return;
+    if (prevWaitingCountRef.current === null) {
+      prevWaitingCountRef.current = waitingQueue.length;
+      return;
+    }
+    if (arrivalBellEnabled && waitingQueue.length > prevWaitingCountRef.current) {
+      playNewPatientArrivalBell();
+    }
+    prevWaitingCountRef.current = waitingQueue.length;
+  }, [waitingQueue.length, visitsLoading, arrivalBellEnabled]);
 
   const activeVisit = useMemo(
     () => waitingQueue.find((v) => v.id === activeVisitId) || null,
@@ -141,6 +186,21 @@ export function DoctorConsultationPad({
       });
     }
   }, [activeVisit?.id]);
+
+  useEffect(() => {
+    if (!prefillRxDraft) return;
+    setDiagnosis(prefillRxDraft.diagnosis || '');
+    setMedicines(
+      prefillRxDraft.medicines.length > 0
+        ? prefillRxDraft.medicines.map((m) => ({ ...m }))
+        : [{ ...EMPTY_MEDICINE }]
+    );
+    setDoctorNotes(prefillRxDraft.doctorNotes || '');
+    setFormError(null);
+    setMobilePadOpen(true);
+    triggerHaptic('medium');
+    onClearPrefillRxDraft?.();
+  }, [prefillRxDraft, onClearPrefillRxDraft]);
 
   function resetPadForm() {
     setDiagnosis('');
@@ -202,6 +262,22 @@ export function DoctorConsultationPad({
     setMedicines((prev) => [...prev, { ...EMPTY_MEDICINE }]);
   }
 
+  function handleQuickPickFromDawaiList(med: ClinicMedicine) {
+    const picked: MedicineItem = {
+      name: med.name,
+      dosage: med.defaultDosage || '1-0-1',
+      duration: med.defaultDuration || '5 days',
+      instructions: med.defaultInstructions || 'After food',
+    };
+    setMedicines((prev) => {
+      if (prev.length === 1 && !prev[0].name.trim()) {
+        return [picked];
+      }
+      if (prev.length >= VALIDATION_LIMITS.medicinesMax) return prev;
+      return [...prev, picked];
+    });
+  }
+
   function handleRemoveMedicineRow(index: number) {
     setMedicines((prev) => {
       if (prev.length === 1) return [{ ...EMPTY_MEDICINE }];
@@ -246,6 +322,7 @@ export function DoctorConsultationPad({
       };
 
       await onCompleteConsultation(activeVisit.id, payload);
+      triggerHaptic('success');
 
       const completedSnapshot: PatientVisit = {
         ...activeVisit,
@@ -260,6 +337,7 @@ export function DoctorConsultationPad({
       resetPadForm();
       setMobilePadOpen(false);
     } catch (err) {
+      triggerHaptic('warning');
       setFormError(err instanceof Error ? err.message : 'Failed to complete consultation.');
     } finally {
       setSubmitting(false);
@@ -269,38 +347,81 @@ export function DoctorConsultationPad({
   return (
     <div className="space-y-5">
       {justCompletedVisit && (
-        <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-          <div className="flex items-start gap-3">
-            <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
-            <div>
-              <p className="text-sm font-semibold text-emerald-900">
-                Consultation Completed · {justCompletedVisit.tokenFormatted}{' '}
-                {justCompletedVisit.patientName}
-              </p>
-              <p className="text-xs text-emerald-700 mt-0.5">
-                Synced to Receptionist Desk. Ready for WhatsApp or A4 print.
-              </p>
+        <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 sm:p-5 space-y-3">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-3">
+              <CheckCircle2 className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+              <div>
+                <p className="text-sm font-semibold text-emerald-900">
+                  Consultation Completed · {justCompletedVisit.tokenFormatted}{' '}
+                  {justCompletedVisit.patientName}
+                </p>
+                <p className="text-xs text-emerald-700 mt-0.5">
+                  Synced to Receptionist Desk. Ready for PDF WhatsApp or A4 print.
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={sharingPdf}
+                onClick={async () => {
+                  setSharingPdf(true);
+                  try {
+                    const res = await sharePrescriptionPdfOnWhatsApp(justCompletedVisit, clinic);
+                    setPdfNotice(res);
+                  } finally {
+                    setSharingPdf(false);
+                  }
+                }}
+                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Share2 className="w-4 h-4" />
+                <span>{sharingPdf ? 'Generating PDF...' : 'PDF WhatsApp'}</span>
+              </button>
+              <a
+                href={buildWhatsAppPrescriptionUrl(justCompletedVisit, clinic)}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-emerald-200 hover:bg-emerald-100/60 text-emerald-900 text-xs font-semibold transition-colors whitespace-nowrap"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>Text WhatsApp</span>
+              </a>
+              <button
+                type="button"
+                onClick={() => downloadPrescriptionPdf(justCompletedVisit, clinic)}
+                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-emerald-200 hover:bg-emerald-100/50 text-emerald-900 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <FileDown className="w-4 h-4" />
+                <span>PDF</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => onPrintPrescription(justCompletedVisit)}
+                className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-emerald-200 hover:bg-emerald-100/50 text-emerald-900 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
+              >
+                <Printer className="w-4 h-4" />
+                <span>Print A4</span>
+              </button>
             </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2 shrink-0">
-            <a
-              href={buildWhatsAppPrescriptionUrl(justCompletedVisit, clinic)}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold transition-colors whitespace-nowrap"
-            >
-              <MessageCircle className="w-4 h-4" />
-              <span>Send on WhatsApp</span>
-            </a>
-            <button
-              type="button"
-              onClick={() => onPrintPrescription(justCompletedVisit)}
-              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-emerald-200 hover:bg-emerald-100/50 text-emerald-900 text-xs font-semibold transition-colors whitespace-nowrap cursor-pointer"
-            >
-              <Printer className="w-4 h-4" />
-              <span>Print A4</span>
-            </button>
-          </div>
+
+          {pdfNotice && pdfNotice.mode === 'downloaded' && (
+            <div className="p-2.5 rounded-xl bg-white border border-emerald-200 text-xs text-emerald-900 flex flex-wrap items-center justify-between gap-2">
+              <span>
+                PDF saved ({pdfNotice.fileName}) — attach it in WhatsApp chat.
+              </span>
+              <a
+                href={pdfNotice.whatsappUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="font-bold underline text-emerald-800"
+              >
+                Open WhatsApp Chat
+              </a>
+            </div>
+          )}
         </div>
       )}
 
@@ -311,7 +432,7 @@ export function DoctorConsultationPad({
             mobilePadOpen ? 'hidden lg:block' : 'block'
           }`}
         >
-          <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between">
+          <div className="p-4 sm:p-5 border-b border-slate-100 flex items-center justify-between gap-2">
             <div>
               <h2 className="font-display text-base font-bold text-slate-900">
                 Waiting Queue
@@ -320,9 +441,32 @@ export function DoctorConsultationPad({
                 Tap a patient to open prescription pad
               </p>
             </div>
-            <span className="font-mono-tabular text-sm font-bold text-sky-700">
-              {waitingQueue.length}
-            </span>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setArrivalBellEnabled((prev) => !prev)}
+                title={
+                  arrivalBellEnabled
+                    ? 'New patient arrival bell ON'
+                    : 'New patient arrival bell muted'
+                }
+                aria-label="Toggle arrival bell"
+                className={`min-h-[36px] min-w-[36px] inline-flex items-center justify-center rounded-xl border text-xs cursor-pointer ${
+                  arrivalBellEnabled
+                    ? 'bg-sky-50 border-sky-200 text-sky-700'
+                    : 'bg-slate-50 border-slate-200 text-slate-400'
+                }`}
+              >
+                {arrivalBellEnabled ? (
+                  <Bell className="w-4 h-4" />
+                ) : (
+                  <BellOff className="w-4 h-4" />
+                )}
+              </button>
+              <span className="font-mono-tabular text-sm font-bold text-sky-700">
+                {waitingQueue.length}
+              </span>
+            </div>
           </div>
 
           {visitsLoading ? (
@@ -454,14 +598,27 @@ export function DoctorConsultationPad({
                       </span>
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => onSelectPatientHistory(activeVisit)}
-                    className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 shrink-0 cursor-pointer"
-                  >
-                    <History className="w-4 h-4 text-sky-700" />
-                    <span>Visit History</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        triggerHaptic('medium');
+                        void onCallPatientToken(activeVisit, true);
+                      }}
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 hover:bg-amber-100 text-amber-800 text-xs font-semibold shrink-0 cursor-pointer"
+                    >
+                      <BellRing className="w-4 h-4" />
+                      <span>Call Bell</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onSelectPatientHistory(activeVisit)}
+                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-xs font-semibold text-slate-700 shrink-0 cursor-pointer"
+                    >
+                      <History className="w-4 h-4 text-sky-700" />
+                      <span>Past Visits</span>
+                    </button>
+                  </div>
                 </div>
 
                 <div className="pt-2 border-t border-slate-200/80">
@@ -529,7 +686,7 @@ export function DoctorConsultationPad({
                 <div className="space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-slate-700">
-                      Quick Rx Templates (1-Click Fill)
+                      Rx Templates (1-Click Fill)
                     </span>
                     <button
                       type="button"
@@ -622,7 +779,7 @@ export function DoctorConsultationPad({
 
                 {/* Dynamic Rx Medicine Builder */}
                 <div>
-                  <div className="flex items-center justify-between mb-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                     <div>
                       <h3 className="font-display text-sm font-bold text-slate-900">
                         Rx Prescribed Medicines
@@ -631,19 +788,58 @@ export function DoctorConsultationPad({
                         Add medicines with dosage schedule (e.g. 1-0-1), duration, and instructions
                       </p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={handleAddMedicineRow}
-                      disabled={medicines.length >= VALIDATION_LIMITS.medicinesMax}
-                      className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-800 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      <span>Add Medicine</span>
-                    </button>
+                    <div className="flex items-center gap-2 shrink-0">
+                      {onOpenMedicineList && (
+                        <button
+                          type="button"
+                          onClick={onOpenMedicineList}
+                          className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                        >
+                          <Pill className="w-3.5 h-3.5 text-sky-700" />
+                          <span>Medicine List</span>
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={handleAddMedicineRow}
+                        disabled={medicines.length >= VALIDATION_LIMITS.medicinesMax}
+                        className="min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-sky-50 hover:bg-sky-100 text-sky-800 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Add Medicine</span>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 1-Tap Medicine List Quick Add */}
+                  <div className="mb-3 flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                    {(clinicMedicines.length > 0
+                      ? clinicMedicines
+                      : COMMON_MEDICINES.map((n, i) => ({
+                          id: `cm_${i}`,
+                          name: n,
+                          category: 'General',
+                          defaultDosage: '1-0-1',
+                          defaultDuration: '5 days',
+                          defaultInstructions: 'After food',
+                        }))
+                    ).map((med) => (
+                      <button
+                        key={med.id}
+                        type="button"
+                        onClick={() => handleQuickPickFromDawaiList(med)}
+                        className="min-h-[30px] px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 hover:border-sky-300 hover:bg-sky-50 text-[11px] font-medium text-slate-700 cursor-pointer"
+                      >
+                        + {med.name}
+                      </button>
+                    ))}
                   </div>
 
                   <datalist id="cliniq-common-medicines">
-                    {COMMON_MEDICINES.map((med) => (
+                    {(clinicMedicines.length > 0
+                      ? clinicMedicines.map((m) => m.name)
+                      : COMMON_MEDICINES
+                    ).map((med) => (
                       <option key={med} value={med} />
                     ))}
                   </datalist>

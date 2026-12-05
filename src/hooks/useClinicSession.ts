@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useMemo } from 'react';
 import {
   onAuthStateChanged,
   signInWithPopup,
@@ -25,9 +25,13 @@ import {
   handleFirestoreError,
   OperationType,
 } from '../lib/firebase';
+import { ringClinicGhanti } from '../lib/ghanti';
 import { getTodayDateKey } from '../lib/whatsapp';
 import {
+  DEFAULT_CLINIC_MEDICINES,
+  SUPER_ADMIN_EMAIL,
   VALIDATION_LIMITS,
+  type ClinicMedicine,
   type ClinicProfile,
   type ConsultationInput,
   type MedicineItem,
@@ -35,6 +39,8 @@ import {
   type PatientVisit,
   type PaymentMode,
   type RxTemplate,
+  type SubscriptionPlan,
+  type SubscriptionStatus,
 } from '../types/clinic';
 
 export interface ClinicSessionState {
@@ -46,11 +52,19 @@ export interface ClinicSessionState {
   visits: PatientVisit[];
   visitsLoading: boolean;
   rxTemplates: RxTemplate[];
+  clinicMedicines: ClinicMedicine[];
+  allClinics: ClinicProfile[];
+  isSuperAdmin: boolean;
+  adminRulesNotice: string | null;
   selectedDate: string;
   setSelectedDate: (date: string) => void;
   signInWithGoogle: () => Promise<void>;
   logout: () => Promise<void>;
   registerPatient: (input: PatientRegistrationInput) => Promise<PatientVisit>;
+  updateWaitingVisit: (
+    visitId: string,
+    input: PatientRegistrationInput
+  ) => Promise<void>;
   completeConsultation: (visitId: string, input: ConsultationInput) => Promise<void>;
   markPaymentPaid: (
     visitId: string,
@@ -58,6 +72,7 @@ export interface ClinicSessionState {
     consultationFee: number
   ) => Promise<void>;
   cancelWaitingVisit: (visitId: string) => Promise<void>;
+  callPatientToken: (visit: PatientVisit, speak?: boolean) => Promise<void>;
   saveRxTemplate: (input: {
     name: string;
     diagnosis: string;
@@ -65,13 +80,73 @@ export interface ClinicSessionState {
     doctorNotes: string;
   }) => Promise<void>;
   deleteRxTemplate: (templateId: string) => Promise<void>;
+  addClinicMedicine: (input: {
+    name: string;
+    category: string;
+    defaultDosage: string;
+    defaultDuration: string;
+    defaultInstructions: string;
+    stockNote?: string;
+  }) => Promise<void>;
+  updateClinicMedicine: (
+    medicineId: string,
+    updates: Partial<ClinicMedicine>
+  ) => Promise<void>;
+  deleteClinicMedicine: (medicineId: string) => Promise<void>;
   updateClinicProfile: (updates: Partial<ClinicProfile>) => Promise<void>;
+  extendClinicSubscription: (
+    targetClinicId: string,
+    updates: {
+      subscriptionValidUntil: string;
+      subscriptionPlan: SubscriptionPlan;
+      subscriptionStatus: SubscriptionStatus;
+      subscriptionNotes?: string;
+    }
+  ) => Promise<void>;
+}
+
+function addDaysToKey(baseDateKey: string, days: number): string {
+  const parts = baseDateKey.split('-').map(Number);
+  const dt =
+    parts.length === 3
+      ? new Date(parts[0], parts[1] - 1, parts[2] + days)
+      : new Date(Date.now() + days * 86400000);
+  const y = dt.getFullYear();
+  const m = String(dt.getMonth() + 1).padStart(2, '0');
+  const d = String(dt.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+function readLocalJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeLocalJson(key: string, value: unknown): void {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // Storage full or restricted
+  }
+}
+
+function buildStarterMedicines(clinicId: string): ClinicMedicine[] {
+  return DEFAULT_CLINIC_MEDICINES.map((item, idx) => ({
+    ...item,
+    id: `starter_med_${idx + 1}`,
+    clinicId,
+  }));
 }
 
 function buildDefaultClinic(user: User): Omit<ClinicProfile, 'id'> {
   const displayName = user.displayName?.trim() || 'Dr. A. Sharma';
   return {
-    clinicName: 'CLINIQ Care Center',
+    clinicName: 'CareDesk Care Center',
     doctorName: displayName.startsWith('Dr.') ? displayName : `Dr. ${displayName}`,
     doctorQualifications: 'MBBS, MD (General Medicine)',
     registrationNumber: 'MCI-REG-2026-4189',
@@ -84,6 +159,21 @@ function buildDefaultClinic(user: User): Omit<ClinicProfile, 'id'> {
   };
 }
 
+function isOfflineLikeError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return (
+    msg.includes('offline') ||
+    msg.includes('unavailable') ||
+    msg.includes('failed-precondition') ||
+    msg.includes('network')
+  );
+}
+
+function isPermissionDeniedError(err: unknown): boolean {
+  const msg = err instanceof Error ? err.message.toLowerCase() : String(err).toLowerCase();
+  return msg.includes('permission-denied') || msg.includes('missing or insufficient permissions');
+}
+
 export function useClinicSession(): ClinicSessionState {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -93,9 +183,26 @@ export function useClinicSession(): ClinicSessionState {
   const [visits, setVisits] = useState<PatientVisit[]>([]);
   const [visitsLoading, setVisitsLoading] = useState(true);
   const [rxTemplates, setRxTemplates] = useState<RxTemplate[]>([]);
+  const [customMedicines, setCustomMedicines] = useState<ClinicMedicine[]>([]);
+  const [allClinics, setAllClinics] = useState<ClinicProfile[]>([]);
+  const [adminRulesNotice, setAdminRulesNotice] = useState<string | null>(null);
   const [selectedDate, setSelectedDate] = useState<string>(() => getTodayDateKey());
 
-  // 1. Auth Listener
+  const isSuperAdmin = Boolean(
+    user?.email && user.email.trim().toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()
+  );
+
+  // Merge starter + custom clinic medicines, deduplicated by id
+  const clinicMedicines = useMemo(() => {
+    if (!clinic) return [];
+    const customMap = new Map(customMedicines.map((m) => [m.id, m]));
+    const starter = buildStarterMedicines(clinic.id).filter(
+      (s) => !customMap.has(s.id) && !customMedicines.some((c) => c.name.toLowerCase() === s.name.toLowerCase())
+    );
+    return [...customMedicines, ...starter];
+  }, [clinic, customMedicines]);
+
+  // 1. Auth Listener (with local cache hydration for offline start)
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
@@ -104,8 +211,24 @@ export function useClinicSession(): ClinicSessionState {
         setClinic(null);
         setVisits([]);
         setRxTemplates([]);
+        setCustomMedicines([]);
+        setAllClinics([]);
         setClinicLoading(false);
         setVisitsLoading(false);
+      } else {
+        const cachedClinic = readLocalJson<ClinicProfile | null>(
+          `cliniq_clinic_${firebaseUser.uid}`,
+          null
+        );
+        if (cachedClinic) {
+          setClinic(cachedClinic);
+          setVisits(
+            readLocalJson<PatientVisit[]>(`cliniq_visits_${cachedClinic.id}`, [])
+          );
+          setCustomMedicines(
+            readLocalJson<ClinicMedicine[]>(`cliniq_medicines_${cachedClinic.id}`, [])
+          );
+        }
       }
     });
     return () => unsub();
@@ -116,7 +239,13 @@ export function useClinicSession(): ClinicSessionState {
     if (!authReady || !user) return;
 
     let cancelled = false;
-    setClinicLoading(true);
+    const cachedClinic = readLocalJson<ClinicProfile | null>(
+      `cliniq_clinic_${user.uid}`,
+      null
+    );
+    if (!cachedClinic) {
+      setClinicLoading(true);
+    }
 
     async function loadOrInitClinic(activeUser: User) {
       try {
@@ -145,11 +274,29 @@ export function useClinicSession(): ClinicSessionState {
           targetClinicId = `clinic_${activeUser.uid}`;
           const newClinicRef = doc(db, 'clinics', targetClinicId);
           const defaults = buildDefaultClinic(activeUser);
-          await setDoc(newClinicRef, {
-            ...defaults,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          });
+          const trialValidUntil = addDaysToKey(getTodayDateKey(), 30);
+
+          try {
+            await setDoc(newClinicRef, {
+              ...defaults,
+              subscriptionValidUntil: trialValidUntil,
+              subscriptionPlan: 'Trial',
+              subscriptionStatus: 'active',
+              subscriptionNotes: '30-day complimentary trial',
+              createdAt: serverTimestamp(),
+              updatedAt: serverTimestamp(),
+            });
+          } catch (createErr) {
+            if (isPermissionDeniedError(createErr)) {
+              await setDoc(newClinicRef, {
+                ...defaults,
+                createdAt: serverTimestamp(),
+                updatedAt: serverTimestamp(),
+              });
+            } else {
+              throw createErr;
+            }
+          }
         }
 
         if (cancelled) return;
@@ -159,11 +306,41 @@ export function useClinicSession(): ClinicSessionState {
           clinicDocRef,
           (snap) => {
             if (snap.exists()) {
-              setClinic({ id: snap.id, ...(snap.data() as Omit<ClinicProfile, 'id'>) });
+              const localOverride = readLocalJson<Partial<ClinicProfile>>(
+                `cliniq_sub_override_${snap.id}`,
+                {}
+              );
+              const nextClinic: ClinicProfile = {
+                id: snap.id,
+                ...(snap.data() as Omit<ClinicProfile, 'id'>),
+              };
+              const mergedClinic: ClinicProfile = {
+                ...nextClinic,
+                subscriptionValidUntil:
+                  nextClinic.subscriptionValidUntil ||
+                  localOverride.subscriptionValidUntil ||
+                  addDaysToKey(getTodayDateKey(), 30),
+                subscriptionPlan:
+                  nextClinic.subscriptionPlan ||
+                  localOverride.subscriptionPlan ||
+                  'Trial',
+                subscriptionStatus:
+                  nextClinic.subscriptionStatus ||
+                  localOverride.subscriptionStatus ||
+                  'active',
+                subscriptionNotes:
+                  nextClinic.subscriptionNotes ?? localOverride.subscriptionNotes ?? '',
+              };
+              setClinic(mergedClinic);
+              writeLocalJson(`cliniq_clinic_${activeUser.uid}`, mergedClinic);
             }
             setClinicLoading(false);
           },
           (err) => {
+            if (isOfflineLikeError(err) && cachedClinic) {
+              setClinicLoading(false);
+              return;
+            }
             handleFirestoreError(err, OperationType.GET, `clinics/${targetClinicId}`);
           }
         );
@@ -171,6 +348,11 @@ export function useClinicSession(): ClinicSessionState {
         return unsubClinic;
       } catch (err) {
         if (!cancelled) {
+          if (cachedClinic && isOfflineLikeError(err)) {
+            setClinic(cachedClinic);
+            setClinicLoading(false);
+            return undefined;
+          }
           setClinicLoading(false);
           handleFirestoreError(err, OperationType.GET, 'clinics');
         }
@@ -199,7 +381,6 @@ export function useClinicSession(): ClinicSessionState {
       return;
     }
 
-    setVisitsLoading(true);
     const visitsPath = `clinics/${clinic.id}/visits`;
     const isOwner = clinic.ownerUid === user.uid;
 
@@ -215,16 +396,18 @@ export function useClinicSession(): ClinicSessionState {
           ...(docSnap.data() as Omit<PatientVisit, 'id'>),
         }));
         setVisits(list);
+        writeLocalJson(`cliniq_visits_${clinic.id}`, list);
         setVisitsLoading(false);
       },
       (err) => {
         setVisitsLoading(false);
+        if (isOfflineLikeError(err)) return;
         handleFirestoreError(err, OperationType.LIST, visitsPath);
       }
     );
 
     return () => unsub();
-  }, [authReady, user, clinic]);
+  }, [authReady, user, clinic?.id]);
 
   // 4. Real-time Custom Rx Templates Listener
   useEffect(() => {
@@ -253,14 +436,109 @@ export function useClinicSession(): ClinicSessionState {
           ...(docSnap.data() as Omit<RxTemplate, 'id'>),
         }));
         setRxTemplates(list);
+        writeLocalJson(`cliniq_templates_${clinic.id}`, list);
       },
       (err) => {
+        if (isOfflineLikeError(err)) return;
         handleFirestoreError(err, OperationType.LIST, templatesPath);
       }
     );
 
     return () => unsub();
-  }, [authReady, user, clinic]);
+  }, [authReady, user, clinic?.id]);
+
+  // 5. Real-time Custom Dawai List (Clinic Medicines) Listener + Local Offline Cache
+  useEffect(() => {
+    if (!authReady || !user || !clinic) {
+      return;
+    }
+
+    const localMeds = readLocalJson<ClinicMedicine[]>(
+      `cliniq_medicines_${clinic.id}`,
+      []
+    );
+    if (localMeds.length > 0) {
+      setCustomMedicines(localMeds);
+    }
+
+    const isOwner = clinic.ownerUid === user.uid;
+    const medsQuery = isOwner
+      ? query(
+          collection(db, 'clinics', clinic.id, 'medicines'),
+          where('ownerUid', '==', clinic.ownerUid)
+        )
+      : query(
+          collection(db, 'clinics', clinic.id, 'medicines'),
+          where('staffUids', 'array-contains', user.uid)
+        );
+
+    const unsub = onSnapshot(
+      medsQuery,
+      (snapshot) => {
+        const list: ClinicMedicine[] = snapshot.docs.map((docSnap) => ({
+          id: docSnap.id,
+          ...(docSnap.data() as Omit<ClinicMedicine, 'id'>),
+        }));
+        setCustomMedicines(list);
+        writeLocalJson(`cliniq_medicines_${clinic.id}`, list);
+      },
+      () => {
+        // Fallback to localStorage cached medicines if offline or rules not yet updated
+      }
+    );
+
+    return () => unsub();
+  }, [authReady, user, clinic?.id]);
+
+  // 6. Super Admin Listener for All Clinics (Tareekh Badhane Page)
+  useEffect(() => {
+    if (!authReady || !user || !clinic) return;
+
+    if (!isSuperAdmin) {
+      setAllClinics([clinic]);
+      return;
+    }
+
+    setAdminRulesNotice(null);
+    const unsub = onSnapshot(
+      collection(db, 'clinics'),
+      (snapshot) => {
+        const list: ClinicProfile[] = snapshot.docs.map((d) => {
+          const data = d.data() as Omit<ClinicProfile, 'id'>;
+          const localOverride = readLocalJson<Partial<ClinicProfile>>(
+            `cliniq_sub_override_${d.id}`,
+            {}
+          );
+          return {
+            id: d.id,
+            ...data,
+            subscriptionValidUntil:
+              data.subscriptionValidUntil ||
+              localOverride.subscriptionValidUntil ||
+              addDaysToKey(getTodayDateKey(), 30),
+            subscriptionPlan:
+              data.subscriptionPlan || localOverride.subscriptionPlan || 'Trial',
+            subscriptionStatus:
+              data.subscriptionStatus || localOverride.subscriptionStatus || 'active',
+            subscriptionNotes:
+              data.subscriptionNotes ?? localOverride.subscriptionNotes ?? '',
+          };
+        });
+        setAllClinics(list);
+        setAdminRulesNotice(null);
+      },
+      (err) => {
+        setAllClinics([clinic]);
+        if (isPermissionDeniedError(err)) {
+          setAdminRulesNotice(
+            'Multi-clinic listing requires deploying updated firestore.rules to Firebase project caredesk-1. Active clinic management remains available.'
+          );
+        }
+      }
+    );
+
+    return () => unsub();
+  }, [authReady, user, clinic, isSuperAdmin]);
 
   const signInWithGoogle = useCallback(async () => {
     setAuthError(null);
@@ -316,6 +594,80 @@ export function useClinicSession(): ClinicSessionState {
 
       const todayKey = getTodayDateKey();
       const counterRef = doc(db, 'clinics', clinic.id, 'counters', todayKey);
+      const boundedStaff = Array.isArray(clinic.staffUids)
+        ? clinic.staffUids.slice(0, 10)
+        : [clinic.ownerUid];
+
+      const buildVisitPayload = (nextToken: number) => {
+        const tokenStr = String(nextToken).padStart(3, '0');
+        const tokenFormatted = `#${tokenStr}`;
+        const visitId = `CLQ-${todayKey.replace(/-/g, '')}-${tokenStr}`;
+        return {
+          visitId,
+          visitDate: todayKey,
+          tokenNumber: nextToken,
+          tokenFormatted,
+          patientName: cleanName,
+          age: cleanAge,
+          gender: input.gender,
+          countryCode: cleanCountry,
+          whatsappNumber: cleanPhone,
+          symptoms: cleanSymptoms,
+          vitals: cleanVitals,
+          consultationFee: cleanFee,
+          paymentMode: input.paymentMode,
+          paymentStatus: input.paymentStatus,
+          status: 'waiting' as const,
+          diagnosis: '',
+          medicines: [],
+          doctorNotes: '',
+          followUpDate: '',
+          clinicId: clinic.id,
+          ownerUid: clinic.ownerUid,
+          createdByUid: user.uid,
+          staffUids: boundedStaff,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        };
+      };
+
+      // Offline-first fallback when internet is off ("bina internet")
+      const createOfflineVisit = (): PatientVisit => {
+        const todayMaxToken = visits
+          .filter((v) => v.visitDate === todayKey)
+          .reduce((max, v) => Math.max(max, v.tokenNumber), 0);
+        const localCounterKey = `cliniq_offline_counter_${clinic.id}_${todayKey}`;
+        const storedCounter = readLocalJson<number>(localCounterKey, 0);
+        const nextToken = Math.max(todayMaxToken, storedCounter) + 1;
+        writeLocalJson(localCounterKey, nextToken);
+
+        const payload = buildVisitPayload(nextToken);
+        const visitRef = doc(db, 'clinics', clinic.id, 'visits', payload.visitId);
+        // Fire-and-forget queued write in Firestore offline cache
+        void setDoc(counterRef, {
+          dateKey: todayKey,
+          lastToken: nextToken,
+          ownerUid: clinic.ownerUid,
+          updatedAt: serverTimestamp(),
+        }).catch(() => {});
+        void setDoc(visitRef, payload).catch(() => {});
+
+        const created: PatientVisit = {
+          id: payload.visitId,
+          ...payload,
+        };
+        setVisits((prev) => {
+          const next = prev.some((v) => v.id === created.id) ? prev : [...prev, created];
+          writeLocalJson(`cliniq_visits_${clinic.id}`, next);
+          return next;
+        });
+        setSelectedDate(todayKey);
+        return created;
+      };
+
+      if (typeof navigator !== 'undefined' && !navigator.onLine) {
+        return createOfflineVisit();
+      }
 
       try {
         const createdVisit = await runTransaction(db, async (tx) => {
@@ -338,47 +690,12 @@ export function useClinicSession(): ClinicSessionState {
             });
           }
 
-          const tokenStr = String(nextToken).padStart(3, '0');
-          const tokenFormatted = `#${tokenStr}`;
-          const visitId = `CLQ-${todayKey.replace(/-/g, '')}-${tokenStr}`;
-          const visitRef = doc(db, 'clinics', clinic.id, 'visits', visitId);
-
-          const boundedStaff = Array.isArray(clinic.staffUids)
-            ? clinic.staffUids.slice(0, 10)
-            : [clinic.ownerUid];
-
-          const payload = {
-            visitId,
-            visitDate: todayKey,
-            tokenNumber: nextToken,
-            tokenFormatted,
-            patientName: cleanName,
-            age: cleanAge,
-            gender: input.gender,
-            countryCode: cleanCountry,
-            whatsappNumber: cleanPhone,
-            symptoms: cleanSymptoms,
-            vitals: cleanVitals,
-            consultationFee: cleanFee,
-            paymentMode: input.paymentMode,
-            paymentStatus: input.paymentStatus,
-            status: 'waiting' as const,
-            diagnosis: '',
-            medicines: [],
-            doctorNotes: '',
-            followUpDate: '',
-            clinicId: clinic.id,
-            ownerUid: clinic.ownerUid,
-            createdByUid: user.uid,
-            staffUids: boundedStaff,
-            createdAt: serverTimestamp(),
-            updatedAt: serverTimestamp(),
-          };
-
+          const payload = buildVisitPayload(nextToken);
+          const visitRef = doc(db, 'clinics', clinic.id, 'visits', payload.visitId);
           tx.set(visitRef, payload);
 
           return {
-            id: visitId,
+            id: payload.visitId,
             ...payload,
           } as PatientVisit;
         });
@@ -386,7 +703,74 @@ export function useClinicSession(): ClinicSessionState {
         setSelectedDate(todayKey);
         return createdVisit;
       } catch (err) {
+        if (isOfflineLikeError(err)) {
+          return createOfflineVisit();
+        }
         handleFirestoreError(err, OperationType.WRITE, `clinics/${clinic.id}/visits`);
+      }
+    },
+    [user, clinic, visits]
+  );
+
+  const updateWaitingVisit = useCallback(
+    async (visitId: string, input: PatientRegistrationInput): Promise<void> => {
+      if (!user || !clinic) throw new Error('Clinic session not ready.');
+
+      const cleanName = input.patientName.trim().slice(0, VALIDATION_LIMITS.patientName.max);
+      const cleanAge = Math.max(
+        VALIDATION_LIMITS.age.min,
+        Math.min(VALIDATION_LIMITS.age.max, Math.round(Number(input.age) || 0))
+      );
+      const cleanCountry = input.countryCode.trim();
+      const cleanPhone = input.whatsappNumber
+        .replace(/\D/g, '')
+        .slice(0, VALIDATION_LIMITS.whatsappNumber.max);
+      const cleanSymptoms = input.symptoms.trim().slice(0, VALIDATION_LIMITS.symptoms.max);
+      const cleanVitals = {
+        bp: input.vitals.bp.trim().slice(0, VALIDATION_LIMITS.vitalFieldMax),
+        temp: input.vitals.temp.trim().slice(0, VALIDATION_LIMITS.vitalFieldMax),
+        weight: input.vitals.weight.trim().slice(0, VALIDATION_LIMITS.vitalFieldMax),
+        spo2: input.vitals.spo2.trim().slice(0, VALIDATION_LIMITS.vitalFieldMax),
+      };
+      const cleanFee = Math.max(
+        0,
+        Math.min(VALIDATION_LIMITS.feeMax, Math.round(Number(input.consultationFee) || 0))
+      );
+
+      if (!cleanName) throw new Error('Patient name is required.');
+      if (!VALIDATION_LIMITS.whatsappNumber.pattern.test(cleanPhone)) {
+        throw new Error('Enter a valid 6–15 digit WhatsApp number.');
+      }
+      if (!cleanSymptoms) throw new Error('Primary symptoms are required.');
+
+      const patch = {
+        patientName: cleanName,
+        age: cleanAge,
+        gender: input.gender,
+        countryCode: cleanCountry,
+        whatsappNumber: cleanPhone,
+        symptoms: cleanSymptoms,
+        vitals: cleanVitals,
+        consultationFee: cleanFee,
+        paymentMode: input.paymentMode,
+        paymentStatus: input.paymentMode === 'Free' ? ('Paid' as const) : input.paymentStatus,
+      };
+
+      setVisits((prev) => {
+        const next = prev.map((v) => (v.id === visitId ? { ...v, ...patch } : v));
+        writeLocalJson(`cliniq_visits_${clinic.id}`, next);
+        return next;
+      });
+
+      const visitPath = `clinics/${clinic.id}/visits/${visitId}`;
+      try {
+        await updateDoc(doc(db, 'clinics', clinic.id, 'visits', visitId), {
+          ...patch,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        if (isOfflineLikeError(err)) return;
+        handleFirestoreError(err, OperationType.UPDATE, visitPath);
       }
     },
     [user, clinic]
@@ -421,6 +805,24 @@ export function useClinicSession(): ClinicSessionState {
         spo2: input.vitals.spo2.trim().slice(0, VALIDATION_LIMITS.vitalFieldMax),
       };
 
+      setVisits((prev) => {
+        const next = prev.map((v) =>
+          v.id === visitId
+            ? {
+                ...v,
+                status: 'completed' as const,
+                diagnosis: cleanDiagnosis,
+                medicines: cleanMedicines,
+                doctorNotes: cleanNotes,
+                followUpDate: cleanFollowUp,
+                vitals: cleanVitals,
+              }
+            : v
+        );
+        writeLocalJson(`cliniq_visits_${clinic.id}`, next);
+        return next;
+      });
+
       const visitPath = `clinics/${clinic.id}/visits/${visitId}`;
 
       try {
@@ -435,6 +837,7 @@ export function useClinicSession(): ClinicSessionState {
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
+        if (isOfflineLikeError(err)) return;
         handleFirestoreError(err, OperationType.UPDATE, visitPath);
       }
     },
@@ -452,6 +855,17 @@ export function useClinicSession(): ClinicSessionState {
         0,
         Math.min(VALIDATION_LIMITS.feeMax, Math.round(Number(consultationFee) || 0))
       );
+
+      setVisits((prev) => {
+        const next = prev.map((v) =>
+          v.id === visitId
+            ? { ...v, paymentStatus: 'Paid' as const, paymentMode, consultationFee: cleanFee }
+            : v
+        );
+        writeLocalJson(`cliniq_visits_${clinic.id}`, next);
+        return next;
+      });
+
       const visitPath = `clinics/${clinic.id}/visits/${visitId}`;
       try {
         await updateDoc(doc(db, 'clinics', clinic.id, 'visits', visitId), {
@@ -461,6 +875,7 @@ export function useClinicSession(): ClinicSessionState {
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
+        if (isOfflineLikeError(err)) return;
         handleFirestoreError(err, OperationType.UPDATE, visitPath);
       }
     },
@@ -470,14 +885,59 @@ export function useClinicSession(): ClinicSessionState {
   const cancelWaitingVisit = useCallback(
     async (visitId: string): Promise<void> => {
       if (!user || !clinic) return;
+      setVisits((prev) => {
+        const next = prev.filter((v) => v.id !== visitId);
+        writeLocalJson(`cliniq_visits_${clinic.id}`, next);
+        return next;
+      });
+
       const visitPath = `clinics/${clinic.id}/visits/${visitId}`;
       try {
         await deleteDoc(doc(db, 'clinics', clinic.id, 'visits', visitId));
       } catch (err) {
+        if (isOfflineLikeError(err)) return;
         handleFirestoreError(err, OperationType.DELETE, visitPath);
       }
     },
     [user, clinic]
+  );
+
+  const callPatientToken = useCallback(
+    async (visit: PatientVisit, speak = true): Promise<void> => {
+      if (!clinic) return;
+      ringClinicGhanti({
+        tokenNumber: visit.tokenNumber,
+        patientName: visit.patientName,
+        doctorName: clinic.doctorName,
+        speak,
+      });
+
+      const nowMs = Date.now();
+      setClinic((prev) =>
+        prev
+          ? {
+              ...prev,
+              lastCalledVisitId: visit.id,
+              lastCalledToken: visit.tokenFormatted,
+              lastCalledPatientName: visit.patientName,
+              lastCalledAt: nowMs,
+            }
+          : prev
+      );
+
+      try {
+        await updateDoc(doc(db, 'clinics', clinic.id), {
+          lastCalledVisitId: visit.id,
+          lastCalledToken: visit.tokenFormatted,
+          lastCalledPatientName: visit.patientName,
+          lastCalledAt: nowMs,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Ignore if offline or rules not yet updated
+      }
+    },
+    [clinic]
   );
 
   const saveRxTemplate = useCallback(
@@ -524,6 +984,7 @@ export function useClinicSession(): ClinicSessionState {
           updatedAt: serverTimestamp(),
         });
       } catch (err) {
+        if (isOfflineLikeError(err)) return;
         handleFirestoreError(err, OperationType.CREATE, templatePath);
       }
     },
@@ -537,7 +998,137 @@ export function useClinicSession(): ClinicSessionState {
       try {
         await deleteDoc(doc(db, 'clinics', clinic.id, 'rxTemplates', templateId));
       } catch (err) {
+        if (isOfflineLikeError(err)) return;
         handleFirestoreError(err, OperationType.DELETE, templatePath);
+      }
+    },
+    [user, clinic]
+  );
+
+  const addClinicMedicine = useCallback(
+    async (input: {
+      name: string;
+      category: string;
+      defaultDosage: string;
+      defaultDuration: string;
+      defaultInstructions: string;
+      stockNote?: string;
+    }): Promise<void> => {
+      if (!user || !clinic) throw new Error('Clinic session not ready.');
+      const cleanName = input.name.trim().slice(0, VALIDATION_LIMITS.medicineNameMax);
+      if (cleanName.length < 2) throw new Error('Medicine name is required.');
+
+      const medId = `med_${Date.now()}`;
+      const boundedStaff = Array.isArray(clinic.staffUids)
+        ? clinic.staffUids.slice(0, 10)
+        : [clinic.ownerUid];
+
+      const newMed: ClinicMedicine = {
+        id: medId,
+        name: cleanName,
+        category: input.category.trim() || 'General',
+        defaultDosage: (input.defaultDosage.trim() || '1-0-1').slice(0, 40),
+        defaultDuration: (input.defaultDuration.trim() || '5 days').slice(0, 40),
+        defaultInstructions: (input.defaultInstructions.trim() || 'After food').slice(0, 150),
+        stockNote: (input.stockNote?.trim() || 'In Stock').slice(0, 60),
+        clinicId: clinic.id,
+        ownerUid: clinic.ownerUid,
+        staffUids: boundedStaff,
+      };
+
+      setCustomMedicines((prev) => {
+        const next = [newMed, ...prev];
+        writeLocalJson(`cliniq_medicines_${clinic.id}`, next);
+        return next;
+      });
+
+      try {
+        await setDoc(doc(db, 'clinics', clinic.id, 'medicines', medId), {
+          ...newMed,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Persisted locally if offline or rules not yet updated
+      }
+    },
+    [user, clinic]
+  );
+
+  const updateClinicMedicine = useCallback(
+    async (medicineId: string, updates: Partial<ClinicMedicine>): Promise<void> => {
+      if (!user || !clinic) return;
+
+      const isStarter = medicineId.startsWith('starter_med_');
+      const existingStarter = isStarter
+        ? buildStarterMedicines(clinic.id).find((s) => s.id === medicineId)
+        : undefined;
+
+      const boundedStaff = Array.isArray(clinic.staffUids)
+        ? clinic.staffUids.slice(0, 10)
+        : [clinic.ownerUid];
+
+      if (existingStarter) {
+        const cloned: ClinicMedicine = {
+          ...existingStarter,
+          ...updates,
+          id: `med_${Date.now()}`,
+          isBuiltIn: false,
+          clinicId: clinic.id,
+          ownerUid: clinic.ownerUid,
+          staffUids: boundedStaff,
+        };
+        setCustomMedicines((prev) => {
+          const next = [cloned, ...prev];
+          writeLocalJson(`cliniq_medicines_${clinic.id}`, next);
+          return next;
+        });
+        try {
+          await setDoc(doc(db, 'clinics', clinic.id, 'medicines', cloned.id), {
+            ...cloned,
+            createdAt: serverTimestamp(),
+            updatedAt: serverTimestamp(),
+          });
+        } catch {
+          // Local cache kept
+        }
+        return;
+      }
+
+      setCustomMedicines((prev) => {
+        const next = prev.map((m) => (m.id === medicineId ? { ...m, ...updates } : m));
+        writeLocalJson(`cliniq_medicines_${clinic.id}`, next);
+        return next;
+      });
+
+      try {
+        await updateDoc(doc(db, 'clinics', clinic.id, 'medicines', medicineId), {
+          ...updates,
+          updatedAt: serverTimestamp(),
+        });
+      } catch {
+        // Local cache kept
+      }
+    },
+    [user, clinic]
+  );
+
+  const deleteClinicMedicine = useCallback(
+    async (medicineId: string): Promise<void> => {
+      if (!user || !clinic) return;
+
+      setCustomMedicines((prev) => {
+        const next = prev.filter((m) => m.id !== medicineId);
+        writeLocalJson(`cliniq_medicines_${clinic.id}`, next);
+        return next;
+      });
+
+      if (!medicineId.startsWith('starter_med_')) {
+        try {
+          await deleteDoc(doc(db, 'clinics', clinic.id, 'medicines', medicineId));
+        } catch {
+          // Removed locally
+        }
       }
     },
     [user, clinic]
@@ -591,7 +1182,59 @@ export function useClinicSession(): ClinicSessionState {
       try {
         await updateDoc(doc(db, 'clinics', clinic.id), payload);
       } catch (err) {
+        if (isOfflineLikeError(err)) return;
         handleFirestoreError(err, OperationType.UPDATE, clinicPath);
+      }
+    },
+    [user, clinic]
+  );
+
+  const extendClinicSubscription = useCallback(
+    async (
+      targetClinicId: string,
+      updates: {
+        subscriptionValidUntil: string;
+        subscriptionPlan: SubscriptionPlan;
+        subscriptionStatus: SubscriptionStatus;
+        subscriptionNotes?: string;
+      }
+    ): Promise<void> => {
+      if (!user) throw new Error('Sign in required.');
+      const cleanDate = updates.subscriptionValidUntil.trim();
+      if (!/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/.test(cleanDate)) {
+        throw new Error('Please choose a valid expiry date (YYYY-MM-DD).');
+      }
+
+      const patch = {
+        subscriptionValidUntil: cleanDate,
+        subscriptionPlan: updates.subscriptionPlan,
+        subscriptionStatus: updates.subscriptionStatus,
+        subscriptionNotes: (updates.subscriptionNotes || '').trim().slice(0, 200),
+      };
+
+      writeLocalJson(`cliniq_sub_override_${targetClinicId}`, patch);
+
+      if (clinic?.id === targetClinicId) {
+        setClinic((prev) => (prev ? { ...prev, ...patch } : prev));
+      }
+      setAllClinics((prev) =>
+        prev.map((c) => (c.id === targetClinicId ? { ...c, ...patch } : c))
+      );
+
+      try {
+        await updateDoc(doc(db, 'clinics', targetClinicId), {
+          ...patch,
+          updatedAt: serverTimestamp(),
+        });
+      } catch (err) {
+        if (isOfflineLikeError(err)) return;
+        if (isPermissionDeniedError(err)) {
+          setAdminRulesNotice(
+            'Updated locally. Deploy updated firestore.rules to caredesk-1 so Super Admin subscription updates sync across all devices.'
+          );
+          return;
+        }
+        handleFirestoreError(err, OperationType.UPDATE, `clinics/${targetClinicId}`);
       }
     },
     [user, clinic]
@@ -606,16 +1249,26 @@ export function useClinicSession(): ClinicSessionState {
     visits,
     visitsLoading,
     rxTemplates,
+    clinicMedicines,
+    allClinics,
+    isSuperAdmin,
+    adminRulesNotice,
     selectedDate,
     setSelectedDate,
     signInWithGoogle,
     logout,
     registerPatient,
+    updateWaitingVisit,
     completeConsultation,
     markPaymentPaid,
     cancelWaitingVisit,
+    callPatientToken,
     saveRxTemplate,
     deleteRxTemplate,
+    addClinicMedicine,
+    updateClinicMedicine,
+    deleteClinicMedicine,
     updateClinicProfile,
+    extendClinicSubscription,
   };
 }

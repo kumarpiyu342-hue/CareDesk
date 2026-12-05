@@ -10,7 +10,7 @@ export function ClinicAuthGate({ onSignIn, authError }: ClinicAuthGateProps) {
     <div className="min-h-screen bg-slate-50 flex flex-col justify-between px-4 py-8 sm:px-6 lg:px-8">
       <header className="max-w-5xl w-full mx-auto flex items-center justify-between">
         <span className="font-display text-xl font-bold tracking-tight text-slate-900">
-          CLINIQ
+          CareDesk
         </span>
         <span className="text-xs font-medium text-slate-500">
           Paperless OPD Workflow
@@ -92,7 +92,7 @@ export function ClinicAuthGate({ onSignIn, authError }: ClinicAuthGateProps) {
       </main>
 
       <footer className="max-w-5xl w-full mx-auto text-xs text-slate-400">
-        CLINIQ Clinical Queue &amp; Prescription System
+        CareDesk Clinical Queue &amp; Prescription System
       </footer>
     </div>
   );

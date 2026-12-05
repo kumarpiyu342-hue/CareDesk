@@ -1,20 +1,30 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Activity,
+  BellRing,
   CheckCircle2,
   ChevronDown,
   ChevronUp,
   Clock,
+  Edit3,
+  FileDown,
   IndianRupee,
   MessageCircle,
   Printer,
   Search,
+  Share2,
   Sparkles,
   Trash2,
   Tv,
   UserPlus,
   X,
 } from 'lucide-react';
+import { triggerHaptic } from '../lib/haptics';
+import {
+  downloadPrescriptionPdf,
+  sharePrescriptionPdfOnWhatsApp,
+  type PdfWhatsAppResult,
+} from '../lib/pdfPrescription';
 import { buildWhatsAppPrescriptionUrl, getTodayDateKey } from '../lib/whatsapp';
 import {
   COUNTRY_CODES,
@@ -29,6 +39,17 @@ import {
   type PaymentStatus,
 } from '../types/clinic';
 
+const SYMPTOM_QUICK_CHIPS = [
+  'Fever & Cough',
+  'Cold & Sore Throat',
+  'Acidity / Gastric',
+  'Body Ache',
+  'Headache',
+  'Follow-up Check',
+] as const;
+
+const FEE_PRESETS = ['200', '300', '500', '800'] as const;
+
 interface ReceptionistDeskProps {
   clinic: ClinicProfile;
   visits: PatientVisit[];
@@ -36,15 +57,22 @@ interface ReceptionistDeskProps {
   selectedDate: string;
   onDateChange: (date: string) => void;
   onRegisterPatient: (input: PatientRegistrationInput) => Promise<PatientVisit>;
+  onUpdateWaitingVisit: (
+    visitId: string,
+    input: PatientRegistrationInput
+  ) => Promise<void>;
   onMarkPaymentPaid: (
     visitId: string,
     paymentMode: PaymentMode,
     consultationFee: number
   ) => Promise<void>;
   onCancelWaitingVisit: (visitId: string) => Promise<void>;
+  onCallPatientToken: (visit: PatientVisit, speak?: boolean) => Promise<void>;
   onPrintPrescription: (visit: PatientVisit) => void;
   onSelectPatientHistory: (visit: PatientVisit) => void;
   onOpenTvDisplay: () => void;
+  followUpPrefill?: Partial<PatientRegistrationInput> | null;
+  onClearFollowUpPrefill?: () => void;
   isOwner: boolean;
 }
 
@@ -55,11 +83,15 @@ export function ReceptionistDesk({
   selectedDate,
   onDateChange,
   onRegisterPatient,
+  onUpdateWaitingVisit,
   onMarkPaymentPaid,
   onCancelWaitingVisit,
+  onCallPatientToken,
   onPrintPrescription,
   onSelectPatientHistory,
   onOpenTvDisplay,
+  followUpPrefill,
+  onClearFollowUpPrefill,
   isOwner,
 }: ReceptionistDeskProps) {
   const [patientName, setPatientName] = useState('');
@@ -74,14 +106,32 @@ export function ReceptionistDesk({
   const [paymentMode, setPaymentMode] = useState<PaymentMode>('Cash');
   const [paymentStatus, setPaymentStatus] = useState<PaymentStatus>('Paid');
 
-  const [submitting, setSubmitting] = useState(false);
+  const [submittingMode, setSubmittingMode] = useState<'token' | 'update' | null>(null);
   const [formError, setFormError] = useState<string | null>(null);
   const [lastIssuedVisit, setLastIssuedVisit] = useState<PatientVisit | null>(null);
+  const [editingVisit, setEditingVisit] = useState<PatientVisit | null>(null);
+  const [pdfNotice, setPdfNotice] = useState<PdfWhatsAppResult | null>(null);
+  const [sharingPdfId, setSharingPdfId] = useState<string | null>(null);
 
   const [queueTab, setQueueTab] = useState<'waiting' | 'completed'>('waiting');
   const [searchQuery, setSearchQuery] = useState('');
   const [confirmCancelId, setConfirmCancelId] = useState<string | null>(null);
   const [payingVisitId, setPayingVisitId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!followUpPrefill) return;
+    setEditingVisit(null);
+    if (followUpPrefill.patientName) setPatientName(followUpPrefill.patientName);
+    if (typeof followUpPrefill.age === 'number') setAge(String(followUpPrefill.age));
+    if (followUpPrefill.gender) setGender(followUpPrefill.gender);
+    if (followUpPrefill.countryCode) setCountryCode(followUpPrefill.countryCode);
+    if (followUpPrefill.whatsappNumber) setWhatsappNumber(followUpPrefill.whatsappNumber);
+    setSymptoms(followUpPrefill.symptoms || 'Follow-up Check');
+    setFormError(null);
+    triggerHaptic('medium');
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+    onClearFollowUpPrefill?.();
+  }, [followUpPrefill, onClearFollowUpPrefill]);
 
   // Returning patient auto-fill lookup by WhatsApp mobile number
   const returningMatches = useMemo(() => {
@@ -157,8 +207,56 @@ export function ReceptionistDesk({
 
   const activeList = queueTab === 'waiting' ? filteredWaitingList : filteredCompletedList;
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
+  function handleAppendSymptom(chip: string) {
+    setSymptoms((prev) => {
+      const trimmed = prev.trim();
+      if (!trimmed) return chip;
+      if (trimmed.toLowerCase().includes(chip.toLowerCase())) return prev;
+      const combined = `${trimmed}, ${chip}`;
+      return combined.slice(0, VALIDATION_LIMITS.symptoms.max);
+    });
+  }
+
+  function startEditWaitingVisit(visit: PatientVisit) {
+    setEditingVisit(visit);
+    setPatientName(visit.patientName);
+    setAge(String(visit.age));
+    setGender(visit.gender);
+    setCountryCode(visit.countryCode || '+91');
+    setWhatsappNumber(visit.whatsappNumber);
+    setSymptoms(visit.symptoms);
+    setVitals({
+      bp: visit.vitals?.bp || '',
+      temp: visit.vitals?.temp || '',
+      weight: visit.vitals?.weight || '',
+      spo2: visit.vitals?.spo2 || '',
+    });
+    if (
+      visit.vitals?.bp ||
+      visit.vitals?.temp ||
+      visit.vitals?.weight ||
+      visit.vitals?.spo2
+    ) {
+      setShowVitals(true);
+    }
+    setConsultationFee(String(visit.consultationFee ?? 500));
+    setPaymentMode(visit.paymentMode || 'Cash');
+    setPaymentStatus(visit.paymentStatus || 'Paid');
+    setFormError(null);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
+
+  function resetRegistrationForm() {
+    setEditingVisit(null);
+    setPatientName('');
+    setAge('');
+    setWhatsappNumber('');
+    setSymptoms('');
+    setVitals({ ...EMPTY_VITALS });
+    setFormError(null);
+  }
+
+  async function submitRegistration() {
     setFormError(null);
 
     const parsedAge = Number(age);
@@ -181,33 +279,52 @@ export function ReceptionistDesk({
     }
 
     const numericFee = paymentMode === 'Free' ? 0 : Math.max(0, Number(consultationFee) || 0);
+    const payload: PatientRegistrationInput = {
+      patientName: patientName.trim(),
+      age: Math.round(parsedAge),
+      gender,
+      countryCode,
+      whatsappNumber: cleanPhone,
+      symptoms: symptoms.trim(),
+      vitals,
+      consultationFee: numericFee,
+      paymentMode,
+      paymentStatus: paymentMode === 'Free' ? 'Paid' : paymentStatus,
+    };
 
-    setSubmitting(true);
+    if (editingVisit) {
+      setSubmittingMode('update');
+      try {
+        await onUpdateWaitingVisit(editingVisit.id, payload);
+        triggerHaptic('success');
+        resetRegistrationForm();
+      } catch (err) {
+        triggerHaptic('warning');
+        setFormError(err instanceof Error ? err.message : 'Could not update patient.');
+      } finally {
+        setSubmittingMode(null);
+      }
+      return;
+    }
+
+    setSubmittingMode('token');
     try {
-      const created = await onRegisterPatient({
-        patientName: patientName.trim(),
-        age: Math.round(parsedAge),
-        gender,
-        countryCode,
-        whatsappNumber: cleanPhone,
-        symptoms: symptoms.trim(),
-        vitals,
-        consultationFee: numericFee,
-        paymentMode,
-        paymentStatus: paymentMode === 'Free' ? 'Paid' : paymentStatus,
-      });
+      const created = await onRegisterPatient(payload);
+      triggerHaptic('success');
       setLastIssuedVisit(created);
-      setPatientName('');
-      setAge('');
-      setWhatsappNumber('');
-      setSymptoms('');
-      setVitals({ ...EMPTY_VITALS });
+      resetRegistrationForm();
       setQueueTab('waiting');
     } catch (err) {
+      triggerHaptic('warning');
       setFormError(err instanceof Error ? err.message : 'Could not register patient.');
     } finally {
-      setSubmitting(false);
+      setSubmittingMode(null);
     }
+  }
+
+  function handleSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    void submitRegistration();
   }
 
   async function handleQuickCollect(visit: PatientVisit, mode: PaymentMode) {
@@ -269,30 +386,48 @@ export function ReceptionistDesk({
           <div className="flex items-center justify-between pb-4 border-b border-slate-100">
             <div>
               <h2 className="font-display text-lg font-bold text-slate-900">
-                Patient Registration
+                {editingVisit
+                  ? `Update Patient · ${editingVisit.tokenFormatted}`
+                  : 'Patient Registration'}
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Enter mobile first to auto-fill returning patients
+                {editingVisit
+                  ? 'Edit patient info, symptoms, vitals or fee and click Update'
+                  : 'Enter mobile first to auto-fill returning patients'}
               </p>
             </div>
-            <UserPlus className="w-5 h-5 text-sky-700 shrink-0" />
+            {editingVisit ? (
+              <button
+                type="button"
+                onClick={resetRegistrationForm}
+                className="min-h-[34px] px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-xs font-semibold text-slate-700 cursor-pointer"
+              >
+                Cancel Edit
+              </button>
+            ) : (
+              <UserPlus className="w-5 h-5 text-sky-700 shrink-0" />
+            )}
           </div>
 
-          {lastIssuedVisit && (
-            <div className="mt-4 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-3">
-              <div>
-                <p className="text-xs font-semibold text-emerald-800">
-                  Token Issued · {lastIssuedVisit.patientName}
-                </p>
-                <p className="text-xs text-emerald-700 mt-0.5 font-mono-tabular">
-                  {lastIssuedVisit.visitId}
-                </p>
+          {lastIssuedVisit && (() => {
+            const liveLast =
+              visits.find((v) => v.id === lastIssuedVisit.id) || lastIssuedVisit;
+            return (
+              <div className="mt-4 p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-3">
+                <div className="min-w-0">
+                  <p className="text-xs font-semibold text-emerald-800 truncate">
+                    Token Issued · {liveLast.patientName}
+                  </p>
+                  <p className="text-xs text-emerald-700 mt-0.5 font-mono-tabular">
+                    {liveLast.visitId}
+                  </p>
+                </div>
+                <span className="font-mono-tabular text-xl font-bold text-emerald-800 shrink-0">
+                  {liveLast.tokenFormatted}
+                </span>
               </div>
-              <span className="font-mono-tabular text-xl font-bold text-emerald-800 shrink-0">
-                {lastIssuedVisit.tokenFormatted}
-              </span>
-            </div>
-          )}
+            );
+          })()}
 
           {formError && (
             <div className="mt-4 p-3 rounded-xl bg-rose-50 border border-rose-200 text-xs text-rose-700">
@@ -437,6 +572,18 @@ export function ReceptionistDesk({
                 placeholder="e.g. Fever since 2 days, dry cough, mild body ache"
                 className="w-full px-3.5 py-2.5 text-sm text-slate-900 bg-slate-50 border border-slate-200 rounded-xl focus:bg-white focus:outline-none focus:ring-2 focus:ring-sky-600/20 focus:border-sky-600 transition-colors resize-none"
               />
+              <div className="mt-2 flex flex-wrap gap-1.5">
+                {SYMPTOM_QUICK_CHIPS.map((chip) => (
+                  <button
+                    key={chip}
+                    type="button"
+                    onClick={() => handleAppendSymptom(chip)}
+                    className="min-h-[30px] px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-sky-50 hover:text-sky-800 text-[11px] font-medium text-slate-700 transition-colors cursor-pointer"
+                  >
+                    + {chip}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {/* Optional Vitals Expandable Row */}
@@ -573,16 +720,65 @@ export function ReceptionistDesk({
                   ))}
                 </div>
               </div>
+
+              {paymentMode !== 'Free' && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] font-medium text-slate-500 mr-0.5">
+                    Quick fee:
+                  </span>
+                  {FEE_PRESETS.map((preset) => (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setConsultationFee(preset)}
+                      className={`min-h-[28px] px-2.5 py-0.5 rounded-lg font-mono-tabular text-[11px] font-semibold transition-colors cursor-pointer ${
+                        consultationFee === preset
+                          ? 'bg-emerald-700 text-white'
+                          : 'bg-white border border-slate-200 text-slate-700 hover:bg-slate-100'
+                      }`}
+                    >
+                      ₹{preset}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
-            <button
-              type="submit"
-              disabled={submitting}
-              className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 px-5 py-3 rounded-xl bg-sky-700 hover:bg-sky-800 disabled:opacity-60 text-white text-sm font-semibold transition-all active:scale-[0.99] cursor-pointer"
-            >
-              <UserPlus className="w-4 h-4" />
-              <span>{submitting ? 'Generating Token...' : 'Register & Generate Token'}</span>
-            </button>
+            {editingVisit ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <button
+                  type="submit"
+                  disabled={submittingMode !== null}
+                  className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-sky-700 hover:bg-sky-800 disabled:opacity-60 text-white text-sm font-semibold whitespace-nowrap cursor-pointer"
+                >
+                  <Edit3 className="w-4 h-4 shrink-0" />
+                  <span>
+                    {submittingMode === 'update' ? 'Updating...' : 'Update Patient'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={resetRegistrationForm}
+                  className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl border border-slate-200 hover:bg-slate-50 text-slate-700 text-sm font-semibold whitespace-nowrap cursor-pointer"
+                >
+                  <X className="w-4 h-4 shrink-0" />
+                  <span>Cancel Edit</span>
+                </button>
+              </div>
+            ) : (
+              <button
+                type="submit"
+                disabled={submittingMode !== null}
+                className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 px-4 py-3 rounded-xl bg-sky-700 hover:bg-sky-800 disabled:opacity-60 text-white text-sm font-semibold transition-all active:scale-[0.99] whitespace-nowrap cursor-pointer"
+              >
+                <UserPlus className="w-4 h-4 shrink-0" />
+                <span>
+                  {submittingMode === 'token'
+                    ? 'Generating Token...'
+                    : 'Register Patient & Issue Token'}
+                </span>
+              </button>
+            )}
           </form>
         </section>
 
@@ -653,6 +849,32 @@ export function ReceptionistDesk({
                 </button>
               )}
             </div>
+
+            {pdfNotice && pdfNotice.mode === 'downloaded' && (
+              <div className="p-3 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-2 text-xs text-emerald-900">
+                <span className="truncate">
+                  PDF saved ({pdfNotice.fileName}) — attach it in WhatsApp.
+                </span>
+                <div className="flex items-center gap-2 shrink-0">
+                  <a
+                    href={pdfNotice.whatsappUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="font-bold underline text-emerald-800"
+                  >
+                    Open WhatsApp
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => setPdfNotice(null)}
+                    aria-label="Dismiss PDF notice"
+                    className="p-1 text-emerald-700 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {visitsLoading ? (
@@ -805,55 +1027,107 @@ export function ReceptionistDesk({
                           </button>
                         )}
                         {visit.status === 'waiting' ? (
-                          isOwner &&
-                          (confirmCancelId === visit.id ? (
-                            <div className="flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  void onCancelWaitingVisit(visit.id);
-                                  setConfirmCancelId(null);
-                                }}
-                                className="min-h-[40px] px-3 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-xl transition-colors cursor-pointer"
-                              >
-                                Confirm Remove
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setConfirmCancelId(null)}
-                                className="min-h-[40px] px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-slate-100 rounded-xl transition-colors cursor-pointer"
-                              >
-                                Keep
-                              </button>
-                            </div>
-                          ) : (
+                          <>
                             <button
                               type="button"
-                              onClick={() => setConfirmCancelId(visit.id)}
-                              aria-label={`Remove ${visit.patientName} from waiting queue`}
-                              className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center px-3 py-2 text-xs font-medium text-slate-500 hover:text-rose-700 hover:bg-rose-50 rounded-xl transition-colors cursor-pointer"
+                              onClick={() => {
+                                triggerHaptic('medium');
+                                void onCallPatientToken(visit, true);
+                              }}
+                              title="Ring clinic bell & call patient"
+                              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-amber-50 border border-amber-200 hover:bg-amber-100 text-amber-800 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                             >
-                              <Trash2 className="w-4 h-4" />
+                              <BellRing className="w-4 h-4" />
+                              <span>Call Bell</span>
                             </button>
-                          ))
+                            <button
+                              type="button"
+                              onClick={() => startEditWaitingVisit(visit)}
+                              title="Update patient details"
+                              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <Edit3 className="w-4 h-4 text-sky-700" />
+                              <span>Update</span>
+                            </button>
+                            {isOwner &&
+                              (confirmCancelId === visit.id ? (
+                                <div className="flex items-center gap-1.5">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      void onCancelWaitingVisit(visit.id);
+                                      setConfirmCancelId(null);
+                                    }}
+                                    className="min-h-[40px] px-3 py-1.5 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-xl transition-colors cursor-pointer"
+                                  >
+                                    Confirm Remove
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmCancelId(null)}
+                                    className="min-h-[40px] px-3 py-1.5 text-xs font-medium text-slate-600 hover:text-slate-900 bg-slate-100 rounded-xl transition-colors cursor-pointer"
+                                  >
+                                    Keep
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmCancelId(visit.id)}
+                                  aria-label={`Remove ${visit.patientName} from waiting queue`}
+                                  className="min-h-[44px] min-w-[44px] inline-flex items-center justify-center px-3 py-2 text-xs font-medium text-slate-500 hover:text-rose-700 hover:bg-rose-50 rounded-xl transition-colors cursor-pointer"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              ))}
+                          </>
                         ) : (
                           <>
+                            <button
+                              type="button"
+                              disabled={sharingPdfId === visit.id}
+                              onClick={async () => {
+                                triggerHaptic('medium');
+                                setSharingPdfId(visit.id);
+                                try {
+                                  const res = await sharePrescriptionPdfOnWhatsApp(visit, clinic);
+                                  setPdfNotice(res);
+                                  triggerHaptic('success');
+                                } finally {
+                                  setSharingPdfId(null);
+                                }
+                              }}
+                              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 disabled:opacity-60 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <Share2 className="w-4 h-4" />
+                              <span>
+                                {sharingPdfId === visit.id ? 'Preparing...' : 'PDF WhatsApp'}
+                              </span>
+                            </button>
                             <a
                               href={buildWhatsAppPrescriptionUrl(visit, clinic)}
                               target="_blank"
                               rel="noopener noreferrer"
-                              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-emerald-700 hover:bg-emerald-800 text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
+                              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 hover:bg-emerald-100 text-emerald-800 text-xs font-semibold transition-colors whitespace-nowrap shrink-0"
                             >
                               <MessageCircle className="w-4 h-4" />
-                              <span>Send on WhatsApp</span>
+                              <span>Text WA</span>
                             </a>
+                            <button
+                              type="button"
+                              onClick={() => downloadPrescriptionPdf(visit, clinic)}
+                              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                            >
+                              <FileDown className="w-4 h-4 text-sky-700" />
+                              <span>PDF</span>
+                            </button>
                             <button
                               type="button"
                               onClick={() => onPrintPrescription(visit)}
                               className="min-h-[44px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-white border border-slate-200 hover:bg-slate-50 text-slate-800 text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                             >
                               <Printer className="w-4 h-4 text-sky-700" />
-                              <span>Print Prescription</span>
+                              <span>Print A4</span>
                             </button>
                           </>
                         )}

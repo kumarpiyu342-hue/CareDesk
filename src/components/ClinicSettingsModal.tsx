@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Check, Copy, Plus, Save, Trash2, X } from 'lucide-react';
+import { CalendarCheck, Check, Copy, Plus, Save, Trash2, X } from 'lucide-react';
+import { formatDisplayDate } from '../lib/whatsapp';
 import { VALIDATION_LIMITS, type ClinicProfile } from '../types/clinic';
 
 interface ClinicSettingsModalProps {
@@ -121,6 +122,22 @@ export function ClinicSettingsModal({
               Signed in as clinic staff. Only the clinic administrator can edit clinic profile details.
             </div>
           )}
+
+          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-slate-800">
+              <CalendarCheck className="w-4 h-4 text-sky-700 shrink-0" />
+              <span>
+                Plan: {clinic.subscriptionPlan || 'Trial'} ·{' '}
+                {clinic.subscriptionStatus === 'suspended' ? 'Suspended' : 'Active'}
+              </span>
+            </div>
+            <p className="text-xs font-mono-tabular font-semibold text-slate-600">
+              Valid Till:{' '}
+              {clinic.subscriptionValidUntil
+                ? formatDisplayDate(clinic.subscriptionValidUntil)
+                : '30-Day Trial'}
+            </p>
+          </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="sm:col-span-2">

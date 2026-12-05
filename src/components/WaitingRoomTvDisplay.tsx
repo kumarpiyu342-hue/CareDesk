@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from 'react';
-import { Volume2, X } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { BellRing, Volume2, X } from 'lucide-react';
+import { ringClinicGhanti } from '../lib/ghanti';
 import { formatDisplayDate, getTodayDateKey } from '../lib/whatsapp';
 import type { ClinicProfile, PatientVisit } from '../types/clinic';
 
@@ -22,6 +23,7 @@ export function WaitingRoomTvDisplay({
       minute: '2-digit',
     })
   );
+  const lastAnnouncedAtRef = useRef<number | undefined>(clinic.lastCalledAt);
 
   useEffect(() => {
     if (!open) return;
@@ -44,27 +46,50 @@ export function WaitingRoomTvDisplay({
       .sort((a, b) => a.tokenNumber - b.tokenNumber);
 
     const waiting = todayVisits.filter((v) => v.status === 'waiting');
+    const calledWaiting = clinic.lastCalledVisitId
+      ? waiting.find((v) => v.id === clinic.lastCalledVisitId)
+      : undefined;
+    const spotlight = calledWaiting || waiting[0] || null;
+    const restWaiting = spotlight
+      ? waiting.filter((v) => v.id !== spotlight.id).slice(0, 6)
+      : waiting.slice(1, 7);
     const completed = todayVisits.filter((v) => v.status === 'completed').slice().reverse();
 
     return {
-      nowServing: waiting[0] || null,
-      upNext: waiting.slice(1, 7),
+      nowServing: spotlight,
+      upNext: restWaiting,
       recentlyCompleted: completed.slice(0, 4),
     };
-  }, [visits, todayKey]);
+  }, [visits, todayKey, clinic.lastCalledVisitId]);
+
+  // Auto-ring reception ghanti on TV Display when a token is called
+  useEffect(() => {
+    if (!open) return;
+    if (
+      clinic.lastCalledAt &&
+      clinic.lastCalledAt !== lastAnnouncedAtRef.current &&
+      nowServing
+    ) {
+      lastAnnouncedAtRef.current = clinic.lastCalledAt;
+      ringClinicGhanti({
+        tokenNumber: nowServing.tokenNumber,
+        patientName: nowServing.patientName,
+        doctorName: clinic.doctorName,
+        speak: true,
+      });
+    }
+  }, [open, clinic.lastCalledAt, clinic.doctorName, nowServing]);
 
   if (!open) return null;
 
   function announceCurrentToken() {
-    if (!nowServing || typeof window === 'undefined' || !('speechSynthesis' in window)) {
-      return;
-    }
-    window.speechSynthesis.cancel();
-    const utterance = new SpeechSynthesisUtterance(
-      `Token number ${nowServing.tokenNumber}, ${nowServing.patientName}, please proceed to ${clinic.doctorName}'s consultation room.`
-    );
-    utterance.rate = 0.92;
-    window.speechSynthesis.speak(utterance);
+    if (!nowServing) return;
+    ringClinicGhanti({
+      tokenNumber: nowServing.tokenNumber,
+      patientName: nowServing.patientName,
+      doctorName: clinic.doctorName,
+      speak: true,
+    });
   }
 
   return (
@@ -106,8 +131,9 @@ export function WaitingRoomTvDisplay({
         {/* Now Serving Spotlight */}
         <section className="lg:col-span-7 bg-slate-900 border border-slate-800 rounded-3xl p-8 sm:p-12 flex flex-col justify-between">
           <div className="flex items-center justify-between gap-4">
-            <p className="text-sm sm:text-base font-semibold tracking-wide text-emerald-400">
-              Now Serving / Next in Cabin
+            <p className="text-sm sm:text-base font-semibold tracking-wide text-emerald-400 inline-flex items-center gap-2">
+              <BellRing className="w-4 h-4" />
+              <span>Now Serving / Next in Cabin</span>
             </p>
             {nowServing && (
               <button
@@ -116,7 +142,7 @@ export function WaitingRoomTvDisplay({
                 className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs sm:text-sm font-semibold cursor-pointer"
               >
                 <Volume2 className="w-4 h-4" />
-                <span>Announce Token</span>
+                <span>Ring Bell &amp; Announce</span>
               </button>
             )}
           </div>
